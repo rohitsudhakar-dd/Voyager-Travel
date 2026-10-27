@@ -47,6 +47,15 @@ const defaults: BrowserSettings = {
   concurrency: clamp(Number(process.env.LOADGEN_BROWSER_CONCURRENCY ?? 2), 2),
 };
 
+/**
+ * Set by the gateway while `traffic_peak_ramp` is on (scenario T1). Each
+ * LOADGEN_RAMP_STEP_MINUTES adds one session on top of the configured count,
+ * up to MAX_CONCURRENCY.
+ */
+const RAMP_KEY = 'voyager:loadgen:ramp_started_at';
+const RAMP_STEP_MS = Math.max(1, Number(process.env.LOADGEN_RAMP_STEP_MINUTES ?? 10)) * 60_000;
+
+let base: BrowserSettings = defaults;
 let snapshot: BrowserSettings = defaults;
 let loadedAt = 0;
 let clampWarned = false;
@@ -67,7 +76,7 @@ export async function browserSettings(): Promise<BrowserSettings> {
         );
         clampWarned = true;
       }
-      snapshot = {
+      base = {
         enabled: parsed.browser?.enabled !== false,
         concurrency: clamp(requested, defaults.concurrency),
       };
@@ -75,5 +84,20 @@ export async function browserSettings(): Promise<BrowserSettings> {
   } catch (error) {
     /* Keep the previous snapshot; see the note on failing open above. */
   }
+
+  let rampSessions = 0;
+  try {
+    const startedAt = Number(await redis.get(RAMP_KEY));
+    if (Number.isFinite(startedAt) && startedAt > 0) {
+      rampSessions = Math.max(0, Math.floor((Date.now() - startedAt) / RAMP_STEP_MS)) + 1;
+    }
+  } catch (error) {
+    /* No ramp running. */
+  }
+
+  snapshot = {
+    enabled: base.enabled,
+    concurrency: Math.min(MAX_CONCURRENCY, base.concurrency + rampSessions),
+  };
   return snapshot;
 }

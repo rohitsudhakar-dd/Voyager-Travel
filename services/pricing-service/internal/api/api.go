@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"math/rand"
 	"net/http"
 	"strconv"
 	"time"
@@ -133,6 +134,9 @@ func (s *Server) priceOne(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.chaos.Refresh(r.Context())
+	if s.injectedFailure(w, r) {
+		return
+	}
 
 	quotes, err := s.evaluate(r.Context(), []offerRequest{request})
 	if err != nil {
@@ -153,6 +157,9 @@ func (s *Server) priceBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.chaos.Refresh(r.Context())
+	if s.injectedFailure(w, r) {
+		return
+	}
 
 	started := time.Now()
 	quotes, err := s.evaluate(r.Context(), request.Offers)
@@ -235,6 +242,19 @@ func (s *Server) evaluate(ctx context.Context, requests []offerRequest) ([]rules
 }
 
 // ----------------------------------------------------------------- utils --
+
+// injectedFailure fails the request when service_error_rate picks it, and
+// reports whether it did.
+func (s *Server) injectedFailure(w http.ResponseWriter, r *http.Request) bool {
+	rate := s.chaos.ServiceFloat("service_error_rate", s.cfg.Service, 0)
+	if rate <= 0 || rand.Float64() >= rate {
+		return false
+	}
+	err := apierr.ChaosInjected(s.cfg.Service)
+	tracing.FailSpan(r.Context(), "chaos.injected_failure", err)
+	s.fail(w, r, err)
+	return true
+}
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err *apierr.Error) {
 	event := s.log.Warn()

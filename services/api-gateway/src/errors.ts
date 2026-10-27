@@ -122,6 +122,16 @@ export class UnknownScenarioError extends VoyagerError {
   }
 }
 
+/** A failure `service_error_rate` asked for. Deliberately its own Error Tracking issue. */
+export class ChaosInjectedError extends VoyagerError {
+  constructor(service: string) {
+    super(`Injected failure in ${service} (service_error_rate).`, 500, 'chaos_injected', {
+      flag: 'service_error_rate',
+      service,
+    });
+  }
+}
+
 export class UpstreamError extends VoyagerError {
   constructor(upstream: string, status: number, details?: Record<string, unknown>) {
     // 5xx from an upstream is a 502 or 504 here; a 4xx that did not carry an

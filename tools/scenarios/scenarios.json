@@ -1,11 +1,207 @@
 {
-  "$comment": "The ten composite scenarios from 01-PRD.md § 8. The flag sets here are canonical and must match that table exactly -- the admin API applies them verbatim and does not interpret them.",
+  "$comment": "S1-S10 are the composite scenarios from 01-PRD.md § 8, and their flag sets must match that table exactly. N0, E1, E2 and T1 are the everyday ones: back to normal, an error spike, errors deep in the trace, and a traffic ramp. `whereToLook` is what the Ops console shows under each card; `kind` and `query` turn an entry into a Datadog link, and the console adds the env tag itself.",
   "scenarios": [
+    {
+      "id": "N0",
+      "name": "Normal traffic (always on)",
+      "story": "Clears every chaos flag and puts both load generators back on the baseline: the API generator at 1x on a 24-hour curve and two real browser sessions. This is what runs all the time.",
+      "products": [
+        "APM",
+        "RUM",
+        "Logs",
+        "Dashboards"
+      ],
+      "baseline": true,
+      "loadgen": {
+        "api": {
+          "enabled": true,
+          "intensity": 1
+        },
+        "browser": {
+          "enabled": true,
+          "concurrency": 2
+        }
+      },
+      "expect": "Steady traffic that rises towards 16:00 UTC and falls overnight. Error rate near zero, every monitor green.",
+      "whereToLook": [
+        {
+          "place": "Voyager — Service Overview",
+          "look": "Requests per second by service: a smooth curve, no steps",
+          "kind": "dashboards",
+          "query": "Voyager"
+        },
+        {
+          "place": "APM traces",
+          "look": "Traces for voyager-gateway, nearly all green",
+          "kind": "traces",
+          "query": "service:voyager-gateway"
+        },
+        {
+          "place": "RUM sessions",
+          "look": "New browser sessions every minute",
+          "kind": "rum",
+          "query": "@type:session"
+        }
+      ],
+      "flags": {}
+    },
+    {
+      "id": "E1",
+      "name": "Error spike at the front door",
+      "story": "The API gateway fails 20% of storefront API calls with a 500. Customers see errors on search, checkout and account pages. Nothing downstream is wrong, which is the point: the error starts and ends at the gateway.",
+      "products": [
+        "Logs",
+        "Monitors",
+        "APM",
+        "Dashboards"
+      ],
+      "expect": "Error logs within a minute. The gateway error-rate line jumps to about 20% within 2 minutes. The gateway error-rate monitor alerts within about 5 minutes.",
+      "whereToLook": [
+        {
+          "place": "Log Explorer",
+          "look": "\"Request failed\" lines with error.kind ChaosInjectedError",
+          "kind": "logs",
+          "query": "service:voyager-gateway status:error"
+        },
+        {
+          "place": "Monitors",
+          "look": "[Voyager] voyager-gateway error rate above 5% turns red",
+          "kind": "monitors",
+          "query": "voyager-gateway error rate"
+        },
+        {
+          "place": "Voyager — Service Overview",
+          "look": "RED — Node services: the error rate heatmap row for voyager-gateway turns hot. The Go and Python rows stay cool",
+          "kind": "dashboards",
+          "query": "Voyager"
+        },
+        {
+          "place": "Error Tracking",
+          "look": "One issue, ChaosInjectedError, on voyager-gateway",
+          "kind": "errors",
+          "query": "service:voyager-gateway"
+        }
+      ],
+      "flags": {
+        "service_error_rate": {
+          "voyager-gateway": 0.2
+        }
+      }
+    },
+    {
+      "id": "E2",
+      "name": "Errors deep in the trace",
+      "story": "pricing-service fails 30% of pricing calls. Flight searches and checkout start both call pricing, so the failure travels up through search and the gateway. Every failed trace has a red pricing span at the bottom.",
+      "products": [
+        "APM",
+        "Error Tracking",
+        "Service Map",
+        "Monitors"
+      ],
+      "expect": "Error traces within a minute. In each, the voyager-pricing span is red and the spans above it fail as DependencyError. The pricing, search and gateway error-rate monitors follow within about 5 minutes.",
+      "whereToLook": [
+        {
+          "place": "APM traces",
+          "look": "Error traces where voyager-pricing has a red chaos.injected_failure span",
+          "kind": "traces",
+          "query": "service:voyager-pricing status:error"
+        },
+        {
+          "place": "APM traces",
+          "look": "The same failures one level up, as DependencyError in voyager-search",
+          "kind": "traces",
+          "query": "service:voyager-search status:error"
+        },
+        {
+          "place": "Service Map",
+          "look": "Red edges from search and gateway into pricing",
+          "kind": "apm",
+          "query": "voyager-pricing"
+        },
+        {
+          "place": "Monitors",
+          "look": "[Voyager] voyager-pricing error rate above 3%, then the search and gateway error-rate monitors",
+          "kind": "monitors",
+          "query": "error rate"
+        },
+        {
+          "place": "Voyager — Service Overview",
+          "look": "RED — Go services: the error rate heatmap rows for voyager-pricing and voyager-search turn hot",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
+      "flags": {
+        "service_error_rate": {
+          "voyager-pricing": 0.3
+        }
+      }
+    },
+    {
+      "id": "T1",
+      "name": "Peak season traffic ramp",
+      "story": "Traffic steps up every 10 minutes, like a sale going live. The API generator goes from one sixth of its peak to all of it over an hour, and the browser generator adds one session per step up to six. It then holds at peak until you revert.",
+      "products": [
+        "APM",
+        "RUM",
+        "Infrastructure",
+        "Monitors"
+      ],
+      "expect": "A visible step in request rate every 10 minutes for an hour. Latency and Postgres connections climb with it. The gateway throughput anomaly monitor may alert once the climb is unusual for the time of day.",
+      "whereToLook": [
+        {
+          "place": "Voyager — Service Overview",
+          "look": "Requests per second by service, in all three RED groups: a staircase, one step every 10 minutes",
+          "kind": "dashboards",
+          "query": "Voyager"
+        },
+        {
+          "place": "APM traces",
+          "look": "Trace volume for voyager-gateway rising step by step",
+          "kind": "traces",
+          "query": "service:voyager-gateway"
+        },
+        {
+          "place": "RUM sessions",
+          "look": "More concurrent sessions at each step",
+          "kind": "rum",
+          "query": "@type:session"
+        },
+        {
+          "place": "Monitors",
+          "look": "[Voyager] voyager-gateway throughput anomaly and voyager-search throughput anomaly",
+          "kind": "monitors",
+          "query": "throughput"
+        }
+      ],
+      "flags": {
+        "traffic_peak_ramp": true
+      }
+    },
     {
       "id": "S1",
       "name": "Third-party degradation",
       "story": "Search gets slow, but only sometimes. The trace shows the time is not ours. One provider is the whole tail.",
-      "products": ["APM", "Trace Watchdog", "Service Map"],
+      "products": [
+        "APM",
+        "Trace Watchdog",
+        "Service Map"
+      ],
+      "expect": "Search p99 rises within 2 minutes while p50 barely moves. Some searches return partial results.",
+      "whereToLook": [
+        {
+          "place": "APM traces",
+          "look": "Slow search traces where one mock-gds provider span is most of the time",
+          "kind": "traces",
+          "query": "service:voyager-search @duration:>1s"
+        },
+        {
+          "place": "Voyager — Service Overview",
+          "look": "GDS provider latency p95 by provider, and Searches returning partial results per second",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
       "flags": {
         "gds_latency_ms": 1500,
         "gds_latency_mode": "p99_tail",
@@ -17,7 +213,32 @@
       "id": "S2",
       "name": "Payment provider brownout",
       "story": "Bookings stall at PENDING_PAYMENT. Error Tracking groups declines cleanly, the composite monitor fires, and the revenue widget dives.",
-      "products": ["Error Tracking", "Monitors", "Dashboards"],
+      "products": [
+        "Error Tracking",
+        "Monitors",
+        "Dashboards"
+      ],
+      "expect": "Payment errors and declines within 2 minutes. The payment error-rate monitors alert within about 5 minutes.",
+      "whereToLook": [
+        {
+          "place": "Log Explorer",
+          "look": "Payment errors and insufficient_funds declines",
+          "kind": "logs",
+          "query": "service:voyager-payment status:(error OR warn)"
+        },
+        {
+          "place": "Voyager — Checkout Deep Dive",
+          "look": "Authorised vs declined vs errored per minute, and Decline codes",
+          "kind": "dashboards",
+          "query": "Voyager"
+        },
+        {
+          "place": "Monitors",
+          "look": "Payment error rate and checkout degraded",
+          "kind": "monitors",
+          "query": "payment"
+        }
+      ],
       "flags": {
         "payment_latency_ms": 3000,
         "payment_error_rate": 0.3,
@@ -30,7 +251,25 @@
       "id": "S3",
       "name": "The missing index",
       "story": "The account page times out. Database Monitoring shows the plan flip from Index Scan to Seq Scan, and the fix is one toggle away.",
-      "products": ["Database Monitoring", "APM"],
+      "products": [
+        "Database Monitoring",
+        "APM"
+      ],
+      "expect": "Only signed-in account pages slow down, so it needs the manage journey or a power user signed in. The API generator does that in about 5% of journeys.",
+      "whereToLook": [
+        {
+          "place": "APM traces",
+          "look": "Slow GET /bookings/mine in voyager-booking",
+          "kind": "traces",
+          "query": "service:voyager-booking resource_name:*mine*"
+        },
+        {
+          "place": "Voyager — Data Layer",
+          "look": "Sequential scans vs index scans, and Slowest normalised queries",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
       "flags": {
         "db_drop_index": true,
         "db_n_plus_one": true
@@ -40,8 +279,27 @@
       "id": "S4",
       "name": "Cache stampede to cascade",
       "story": "A cold cache drives the GDS fan-out twenty-fold, the provider rate-limits, search errors, holds expire, and bookings fail. The full incident narrative.",
-      "products": ["APM", "Incident Management", "Monitors"],
+      "products": [
+        "APM",
+        "Incident Management",
+        "Monitors"
+      ],
       "loadMultiplier": 2,
+      "expect": "Doubles the API load for as long as it runs. Search errors (429s from the GDS) within 2 minutes, then checkout failures.",
+      "whereToLook": [
+        {
+          "place": "APM traces",
+          "look": "Search errors with rate-limited mock-gds spans",
+          "kind": "traces",
+          "query": "service:voyager-search status:error"
+        },
+        {
+          "place": "Monitors",
+          "look": "Search error rate and Redis monitors",
+          "kind": "monitors",
+          "query": "search"
+        }
+      ],
       "flags": {
         "redis_disabled": true,
         "cache_ttl_seconds": 1,
@@ -54,7 +312,25 @@
       "id": "S5",
       "name": "Slow consumer",
       "story": "Bookings confirm but confirmation emails never arrive. Data Streams Monitoring shows exactly which hop is the problem, and the DLQ fills.",
-      "products": ["Data Streams Monitoring", "APM"],
+      "products": [
+        "Data Streams Monitoring",
+        "APM"
+      ],
+      "expect": "Consumer lag on voyager-notifications-v1 grows from the first confirmed booking. The Kafka lag monitor alerts once the lag is sustained.",
+      "whereToLook": [
+        {
+          "place": "Monitors",
+          "look": "[Voyager] Notification consumer lag above 1000 messages",
+          "kind": "monitors",
+          "query": "lag"
+        },
+        {
+          "place": "Log Explorer",
+          "look": "Notification-worker failures and dead-letter routing",
+          "kind": "logs",
+          "query": "service:voyager-notifications status:(error OR warn)"
+        }
+      ],
       "flags": {
         "kafka_consumer_pause": "voyager-notifications-v1",
         "kafka_slow_consumer_ms": 2000,
@@ -66,7 +342,27 @@
       "id": "S6",
       "name": "The hot deploy",
       "story": "p95 regresses right at a deployment marker. The profiler flame graph finds the loop, and Code Hotspots links to the line.",
-      "products": ["Continuous Profiler", "Deployment Tracking", "APM"],
+      "products": [
+        "Continuous Profiler",
+        "Deployment Tracking",
+        "APM"
+      ],
+      "expect": "Pricing p95 rises within 2 minutes and the rules-evaluated metric jumps.",
+      "caveat": "The version change only shows in the admin API. Traces keep the real version, so there is no new deployment marker in APM.",
+      "whereToLook": [
+        {
+          "place": "APM traces",
+          "look": "Slower voyager-pricing spans",
+          "kind": "traces",
+          "query": "service:voyager-pricing"
+        },
+        {
+          "place": "Voyager — Service Overview",
+          "look": "Fare rules evaluated per pricing call — p95 by hot_path",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
       "flags": {
         "version_override": "v2-bad",
         "pricing_hot_path": true
@@ -76,8 +372,21 @@
       "id": "S7",
       "name": "Memory leak",
       "story": "RSS climbs over twenty minutes, GC pressure rises, then the process OOMs and restarts.",
-      "products": ["Continuous Profiler", "Live Processes", "Infrastructure"],
+      "products": [
+        "Continuous Profiler",
+        "Live Processes",
+        "Infrastructure"
+      ],
       "requiresRestartToRecover": true,
+      "expect": "booking-service memory climbs with every confirmed booking. Recovery needs `docker restart booking-service` after reverting.",
+      "whereToLook": [
+        {
+          "place": "Voyager — Service Overview",
+          "look": "Container memory RSS by container: booking-service climbs, then drops at the OOM",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
       "flags": {
         "booking_memory_leak": true
       }
@@ -86,7 +395,26 @@
       "id": "S8",
       "name": "Frontend-only regression",
       "story": "The backend is perfectly healthy and users complain anyway. Core Web Vitals and Session Replay make the invisible visible.",
-      "products": ["RUM", "Session Replay", "Error Tracking"],
+      "products": [
+        "RUM",
+        "Session Replay",
+        "Error Tracking"
+      ],
+      "expect": "Browser sessions that start after you apply it get slow LCP, slow INP, layout shift and JavaScript errors. APM stays green.",
+      "whereToLook": [
+        {
+          "place": "RUM sessions",
+          "look": "JavaScript errors and poor Core Web Vitals",
+          "kind": "rum",
+          "query": "@type:error"
+        },
+        {
+          "place": "Voyager — Frontend Experience",
+          "look": "JavaScript errors per 100 views, and LCP / INP / CLS p75",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
       "flags": {
         "frontend_heavy_assets": true,
         "frontend_blocking_js": true,
@@ -98,7 +426,25 @@
       "id": "S9",
       "name": "AI support goes off the rails",
       "story": "Support chat stops calling the booking tool and starts making things up. LLM Observability shows the tool-call failure and the token blowup.",
-      "products": ["LLM Observability", "APM"],
+      "products": [
+        "LLM Observability",
+        "APM"
+      ],
+      "expect": "Slower support replies, invented PNRs and more tokens. Visible as soon as the support journey runs, which is about 3% of API journeys.",
+      "whereToLook": [
+        {
+          "place": "APM traces",
+          "look": "Slow voyager-ai-support traces",
+          "kind": "traces",
+          "query": "service:voyager-ai-support"
+        },
+        {
+          "place": "Voyager — AI Support",
+          "look": "Tool-call success rate, Tokens per minute and Request latency",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
       "flags": {
         "llm_degrade_tools": true,
         "llm_latency_ms": 4000,
@@ -111,8 +457,27 @@
       "id": "S10",
       "name": "Lock contention",
       "story": "Seat holds serialise. The wait profile and DBM blocking sessions converge on the same advisory lock.",
-      "products": ["Database Monitoring", "Continuous Profiler", "APM"],
+      "products": [
+        "Database Monitoring",
+        "Continuous Profiler",
+        "APM"
+      ],
       "loadMultiplier": 2,
+      "expect": "Doubles the API load for as long as it runs. Checkout holds slow down within 2 minutes, and DBM shows blocking sessions from voyager-booking-lockstorm.",
+      "whereToLook": [
+        {
+          "place": "APM traces",
+          "look": "Slow hold requests in voyager-booking",
+          "kind": "traces",
+          "query": "service:voyager-booking resource_name:*hold*"
+        },
+        {
+          "place": "Voyager — Data Layer",
+          "look": "Locks, waiting queries and deadlocks, and Connection pool usage",
+          "kind": "dashboards",
+          "query": "Voyager"
+        }
+      ],
       "flags": {
         "hold_lock_contention": true,
         "db_lock_storm": true,

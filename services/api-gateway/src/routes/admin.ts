@@ -12,12 +12,27 @@ import { requireAdmin } from '../auth';
 import { UnknownChaosFlagError, UnknownScenarioError, ValidationError } from '../errors';
 import { callService, gather, type Upstream } from '../http';
 import { config } from '../config';
-import { FLAGS, SCENARIOS, flag, scenario, validate } from '../admin/catalogue';
+import {
+  FLAGS,
+  SCENARIOS,
+  flag,
+  scenario,
+  validate,
+  type LoadgenSettings,
+  type ScenarioDefinition,
+} from '../admin/catalogue';
 import { reportedVersion, type Deps } from '../deps';
 import { log } from '../logger';
 
 const ACTIVE_SCENARIO_KEY = 'voyager:chaos:active_scenario';
 const LOADGEN_KEY = 'voyager:loadgen';
+/** The load settings from before a `loadMultiplier` scenario, put back on revert or reset. */
+const LOADGEN_BEFORE_KEY = 'voyager:loadgen:before_scenario';
+const MAX_API_INTENSITY = 5;
+const BASELINE_LOADGEN: LoadgenSettings = {
+  api: { enabled: true, intensity: 1 },
+  browser: { enabled: true, concurrency: 2 },
+};
 
 /** Every service that /admin/status aggregates, and where to reach it. */
 const MONITORED: Array<{ name: string; upstream: Upstream }> = [
@@ -44,6 +59,38 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
     activeScenario: await deps.redis.get(ACTIVE_SCENARIO_KEY),
     groups: [...new Set(FLAGS.map((definition) => definition.group))],
   });
+
+  const readLoadgen = async (): Promise<LoadgenSettings> => {
+    try {
+      const stored = await deps.redis.get(LOADGEN_KEY);
+      return stored ? (JSON.parse(stored) as LoadgenSettings) : BASELINE_LOADGEN;
+    } catch {
+      return BASELINE_LOADGEN;
+    }
+  };
+
+  /** Puts back the load from before a multiplied scenario. True when there was one to restore. */
+  const restoreLoad = async (): Promise<boolean> => {
+    const before = await deps.redis.get(LOADGEN_BEFORE_KEY);
+    if (!before) return false;
+    await deps.redis.set(LOADGEN_KEY, before);
+    await deps.redis.del(LOADGEN_BEFORE_KEY);
+    return true;
+  };
+
+  const multiplyLoad = async (definition: ScenarioDefinition): Promise<void> => {
+    if (!definition.loadMultiplier) return;
+    const current = await readLoadgen();
+    await deps.redis.set(LOADGEN_BEFORE_KEY, JSON.stringify(current));
+    const intensity = Math.min(
+      MAX_API_INTENSITY,
+      Number(current.api?.intensity ?? 1) * definition.loadMultiplier,
+    );
+    await deps.redis.set(
+      LOADGEN_KEY,
+      JSON.stringify({ ...current, api: { ...current.api, enabled: true, intensity } }),
+    );
+  };
 
   app.register(async (admin) => {
     admin.addHook('onRequest', async (request) => {
@@ -82,6 +129,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
 
     admin.post('/api/v1/admin/chaos/reset', async () => {
       const outcome = await deps.chaos.reset();
+      if (await restoreLoad()) outcome.compensated.push(LOADGEN_KEY);
       await deps.redis.del(ACTIVE_SCENARIO_KEY);
       // A version override is part of the chaos story (S6), so it clears too.
       deps.versionOverride = null;
@@ -103,7 +151,18 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
       // § 2.8 says apply resets first. Without that, applying S3 on top of S1
       // leaves the GDS still degraded and the story becomes two stories.
       await deps.chaos.reset();
+      await restoreLoad();
+      deps.versionOverride = null;
+
+      if (definition.baseline) {
+        await deps.redis.set(LOADGEN_KEY, JSON.stringify(definition.loadgen ?? BASELINE_LOADGEN));
+        await deps.redis.del(ACTIVE_SCENARIO_KEY);
+        log.info({ chaos: { scenario: definition.id } }, 'Back to normal traffic');
+        return { status: 'applied', scenario: definition, ...(await view()) };
+      }
+
       await deps.chaos.apply(definition.flags);
+      await multiplyLoad(definition);
       await deps.redis.set(ACTIVE_SCENARIO_KEY, definition.id);
 
       if (definition.flags.version_override) {
@@ -129,6 +188,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
       );
       await deps.chaos.apply(cleared);
       if (definition.flags.version_override) deps.versionOverride = null;
+      if (definition.loadMultiplier) await restoreLoad();
 
       const active = await deps.redis.get(ACTIVE_SCENARIO_KEY);
       if (active === definition.id) await deps.redis.del(ACTIVE_SCENARIO_KEY);
@@ -201,6 +261,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
       // The generators read this key on their own cadence; Phase 11 builds
       // them. Writing it now keeps the admin contract stable.
       await deps.redis.set(LOADGEN_KEY, JSON.stringify(settings));
+      // An explicit setting wins over whatever a multiplied scenario would restore.
+      await deps.redis.del(LOADGEN_BEFORE_KEY);
       return { status: 'updated', loadgen: settings };
     });
 

@@ -24,14 +24,32 @@ export interface FlagDefinition {
   compensating?: string;
 }
 
+export interface LoadgenSettings {
+  api?: { enabled?: boolean; intensity?: number };
+  browser?: { enabled?: boolean; concurrency?: number };
+}
+
+export interface WhereToLook {
+  place: string;
+  look: string;
+  kind?: 'logs' | 'traces' | 'errors' | 'monitors' | 'dashboards' | 'rum' | 'apm';
+  query?: string;
+}
+
 export interface ScenarioDefinition {
   id: string;
   name: string;
   story: string;
   products: string[];
+  /** Resets chaos and the load generators instead of becoming the active scenario. */
+  baseline?: boolean;
+  loadgen?: LoadgenSettings;
   loadMultiplier?: number;
   requiresRestartToRecover?: boolean;
-  flags: Record<string, boolean | number | string>;
+  expect?: string;
+  caveat?: string;
+  whereToLook?: WhereToLook[];
+  flags: Record<string, boolean | number | string | Record<string, number>>;
 }
 
 const CATALOGUE_DIR = process.env.SCENARIOS_DIR ?? '/app/scenarios';

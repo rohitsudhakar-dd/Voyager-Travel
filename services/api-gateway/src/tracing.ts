@@ -25,6 +25,11 @@ export function tag(tags: Record<string, string | number | boolean>): void {
   }
 }
 
+/** Records `error` on the active span, with its type, message and stack. */
+export function markError(error: Error): void {
+  tracer.scope().active()?.setTag('error', error);
+}
+
 /** Runs `fn` inside a named child span. */
 export function span<T>(name: string, fn: () => T): T {
   return tracer.trace(name, fn);

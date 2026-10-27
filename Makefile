@@ -158,7 +158,7 @@ chaos-reset: ## Clear every chaos flag and undo its side effects
 	@./scripts/chaos.sh reset
 
 scenario: ## Apply a composite scenario: make scenario s=S4
-	@test -n "$(s)" || { echo "usage: make scenario s=<S1..S10>"; exit 1; }
+	@test -n "$(s)" || { echo "usage: make scenario s=<N0|E1|E2|T1|S1..S10>"; exit 1; }
 	@./scripts/chaos.sh apply $(s)
 
 scenarios: ## List the composite scenarios and which one is active

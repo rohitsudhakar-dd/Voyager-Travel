@@ -16,7 +16,7 @@ import { principalOf } from './auth';
 import { startCartSweeper } from './cart';
 import { config, redacted } from './config';
 import { closeDeps, createDeps, reportedVersion } from './deps';
-import { VoyagerError } from './errors';
+import { ChaosInjectedError, VoyagerError } from './errors';
 import { log } from './logger';
 import { closeMetrics, startChaosFlagsGauge } from './metrics';
 import { registerAdminRoutes } from './routes/admin';
@@ -25,10 +25,22 @@ import { registerBffRoutes } from './routes/bff';
 import { registerChaosRoutes } from './routes/chaos';
 import { registerProxyRoutes } from './routes/proxy';
 import { registerReferenceRoutes } from './routes/reference';
-import { tag } from './tracing';
+import { markError, tag } from './tracing';
 
 /** Liveness probes fire every ten seconds; logging them buries real traffic. */
 const QUIET_PATHS = new Set(['/health', '/ready']);
+
+/**
+ * Storefront API calls `service_error_rate` may fail. The admin console and
+ * the frontend chaos poll stay up so the operator can always switch it off.
+ */
+function injectable(url: string): boolean {
+  return (
+    url.startsWith('/api/v1/') &&
+    !url.startsWith('/api/v1/admin') &&
+    !url.startsWith('/api/v1/chaos')
+  );
+}
 
 async function main(): Promise<void> {
   const deps = createDeps();
@@ -99,6 +111,14 @@ async function main(): Promise<void> {
       'chaos.active_flags': (await deps.chaos.activeFlags()).join(','),
       ...(principal ? { 'usr.id': principal.id, 'usr.tier': principal.tier } : {}),
     });
+
+    if (!injectable(request.url)) return;
+    const failRate = await deps.chaos.serviceValue('service_error_rate', config.service);
+    if (failRate > 0 && Math.random() < failRate) {
+      const error = new ChaosInjectedError(config.service);
+      markError(error);
+      throw error;
+    }
   });
 
   app.addHook('onSend', async (request, reply, payload) => {

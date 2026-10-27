@@ -24,7 +24,7 @@ import {
   timeUnitSeconds,
   vuBudget,
 } from './mix.js';
-import { apiSettings } from './settings.js';
+import { RAMP_STEPS, apiSettings, baseLevel, rampLevel } from './settings.js';
 import { depth, trim } from './pool.js';
 import { publish } from './stats.js';
 
@@ -106,13 +106,17 @@ export const options = {
 let tick = 0;
 
 export async function control() {
-  const { enabled, intensity } = await apiSettings();
+  const { enabled, intensity, rampStartedAt } = await apiSettings();
   const diurnal = diurnalFactor(new Date());
+  const base = baseLevel(intensity);
+  const ramp = rampLevel(rampStartedAt, base);
+  const admitted = ramp ? ramp.level : base;
   const pool = await depth();
 
   await publish({
     api_enabled: enabled ? 1 : 0,
     api_intensity: intensity,
+    api_ramp_step: ramp ? ramp.step : 0,
     api_diurnal: diurnal.toFixed(4),
     api_pool_depth: pool,
     api_updated_at: Date.now(),
@@ -128,7 +132,8 @@ export async function control() {
   if (tick % LOG_EVERY_TICKS === 0) {
     console.log(
       `loadgen-api enabled=${enabled} intensity=${intensity}x diurnal=${diurnal.toFixed(2)} ` +
-        `admitted=${((intensity * diurnal) / MAX_INTENSITY).toFixed(2)} pool=${pool}`,
+        `admitted=${admitted.toFixed(2)} ramp=${ramp ? `${ramp.step}/${RAMP_STEPS}` : 'off'} ` +
+        `pool=${pool}`,
     );
   }
   tick += 1;

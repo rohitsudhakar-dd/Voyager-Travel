@@ -30,7 +30,11 @@ DD_API_KEY=${DD_API_KEY:-$(from_env_file DD_API_KEY)}
 DD_APP_KEY=${DD_APP_KEY:-$(from_env_file DD_APP_KEY)}
 DD_SITE=${DD_SITE:-$(from_env_file DD_SITE)}
 PUBLIC_HOSTNAME=${PUBLIC_HOSTNAME:-$(from_env_file PUBLIC_HOSTNAME)}
-export DD_API_KEY DD_APP_KEY DD_SITE PUBLIC_HOSTNAME
+# The committed files say env:demo; they are rewritten to the env the services
+# actually report, or every monitor watches a tag nothing sends.
+DD_ENV=${DD_ENV:-$(from_env_file DD_ENV)}
+DD_ENV=${DD_ENV:-demo}
+export DD_API_KEY DD_APP_KEY DD_SITE PUBLIC_HOSTNAME DD_ENV
 
 dry_run=false
 only=all
@@ -125,6 +129,8 @@ ONLY = os.environ["ONLY"]
 SITE = os.environ.get("DD_SITE") or "datadoghq.com"
 API = f"https://api.{SITE}"
 PUBLIC_HOSTNAME = os.environ.get("PUBLIC_HOSTNAME") or ""
+DD_ENV = os.environ.get("DD_ENV") or "demo"
+ENV_TAG = re.compile(r"\benv:demo\b")
 
 GREEN, YELLOW, RED, BOLD, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[1m", "\033[0m"
 
@@ -281,7 +287,12 @@ def parse(path):
     except json.JSONDecodeError as error:
         die(f"{path} is not valid JSON: {error}.")
     check_slug(path, document)
-    return json.loads(resolve(path, text))
+    resolved = json.loads(ENV_TAG.sub(f"env:{DD_ENV}", resolve(path, text)))
+    for variable in resolved.get("template_variables") or []:
+        if variable.get("name") == "env":
+            variable["defaults"] = [DD_ENV]
+            variable.pop("default", None)
+    return resolved
 
 
 # -------------------------------------------------------------------- apply --

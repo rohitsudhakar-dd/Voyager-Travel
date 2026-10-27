@@ -147,7 +147,7 @@
       "group": "Database",
       "type": "int",
       "default": 0,
-      "injection": "Adds pg_sleep() to one reporting query -- the one honest use of sleep, emulating a genuinely expensive analytical query",
+      "injection": "Not read by any service yet: setting it changes nothing",
       "scenarios": []
     },
 
@@ -249,8 +249,8 @@
       "group": "Compute",
       "type": "map",
       "default": {},
-      "injection": "Per-service synthetic 500s, as a service-to-rate object",
-      "scenarios": []
+      "injection": "Synthetic 500s, as a service-to-rate object. Honoured by voyager-gateway, voyager-pricing, voyager-loyalty, voyager-ai-support and voyager-notifications",
+      "scenarios": ["E1", "E2"]
     },
     {
       "name": "service_latency_ms",
@@ -344,8 +344,17 @@
       "group": "Meta",
       "type": "string",
       "default": "",
-      "injection": "Overrides the reported DD_VERSION to fake a deploy",
+      "injection": "Changes the version the admin API reports. Traces keep the real DD_VERSION",
       "scenarios": ["S6"]
+    },
+
+    {
+      "name": "traffic_peak_ramp",
+      "group": "Traffic",
+      "type": "bool",
+      "default": false,
+      "injection": "Both load generators step traffic up every 10 minutes, ignoring the time-of-day curve, until they reach their peak",
+      "scenarios": ["T1"]
     }
   ]
 }

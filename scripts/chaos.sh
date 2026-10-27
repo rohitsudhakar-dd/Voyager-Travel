@@ -49,11 +49,11 @@ case "${1:-status}" in
     call GET /scenarios | show scenarios
     ;;
   apply)
-    [[ $# -ge 2 ]] || { echo "usage: $0 apply <S1..S10>" >&2; exit 1; }
+    [[ $# -ge 2 ]] || { echo "usage: $0 apply <N0|E1|E2|T1|S1..S10>" >&2; exit 1; }
     call POST "/scenarios/${2}/apply" | show applied
     ;;
   revert)
-    [[ $# -ge 2 ]] || { echo "usage: $0 revert <S1..S10>" >&2; exit 1; }
+    [[ $# -ge 2 ]] || { echo "usage: $0 revert <N0|E1|E2|T1|S1..S10>" >&2; exit 1; }
     call POST "/scenarios/${2}/revert" | show status
     ;;
   set)

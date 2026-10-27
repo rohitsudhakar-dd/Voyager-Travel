@@ -102,6 +102,16 @@ func Span(ctx context.Context, name string, fn func(ctx context.Context)) {
 	fn(ctx)
 }
 
+// FailSpan records err on its own child span named name.
+//
+// The chi middleware overwrites the request span's error with a generic
+// "500: Internal Server Error" when the handler returns, so the real error
+// only survives in the trace on a span of its own.
+func FailSpan(ctx context.Context, name string, err error) {
+	span, _ := tracer.StartSpanFromContext(ctx, name)
+	span.Finish(tracer.WithError(err))
+}
+
 // RootTag tags the request's local root span rather than whichever span
 // happens to be current.
 //

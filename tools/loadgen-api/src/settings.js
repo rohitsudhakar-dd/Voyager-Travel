@@ -20,6 +20,32 @@ import { MAX_INTENSITY, diurnalFactor } from './mix.js';
 export const SETTINGS_KEY = 'voyager:loadgen';
 
 /**
+ * Set by the gateway while `traffic_peak_ramp` is on (scenario T1). While it
+ * exists, admission climbs in equal steps from whatever the normal level is
+ * right now to the full 5x peak, one step per LOADGEN_RAMP_STEP_MINUTES, and
+ * holds there.
+ */
+export const RAMP_KEY = 'voyager:loadgen:ramp_started_at';
+export const RAMP_STEPS = 6;
+const RAMP_STEP_MS = Math.max(1, Number(__ENV.LOADGEN_RAMP_STEP_MINUTES || 10)) * 60000;
+
+/**
+ * `{step, level}` for a ramp started at `startedAt` from a normal admission
+ * probability of `base`, or null when there is no ramp.
+ */
+export function rampLevel(startedAt, base, now = Date.now()) {
+  if (!startedAt) return null;
+  const step = Math.min(RAMP_STEPS, Math.max(0, Math.floor((now - startedAt) / RAMP_STEP_MS)) + 1);
+  const floor = Math.min(1, Math.max(0, base));
+  return { step, level: floor + ((1 - floor) * (step - 1)) / (RAMP_STEPS - 1) };
+}
+
+/** The admission probability with no ramp: intensity on the 24-hour curve. */
+export function baseLevel(intensity, now = new Date()) {
+  return (intensity * diurnalFactor(now)) / MAX_INTENSITY;
+}
+
+/**
  * Five seconds, against a 30-second exit criterion. The gap absorbs the worst
  * case, which is an iteration that read the cache immediately before the
  * operator changed it.
@@ -29,6 +55,7 @@ const CACHE_TTL_MS = 5000;
 const DEFAULTS = Object.freeze({
   enabled: (__ENV.LOADGEN_API_ENABLED || 'true') !== 'false',
   intensity: 1,
+  rampStartedAt: null,
 });
 
 let cached = DEFAULTS;
@@ -42,12 +69,24 @@ export async function apiSettings() {
     const blob = JSON.parse(await client.get(SETTINGS_KEY));
     const api = blob.api || {};
     cached = {
+      ...cached,
       enabled: api.enabled !== false,
       intensity: clamp(Number(api.intensity), 0, MAX_INTENSITY, DEFAULTS.intensity),
     };
   } catch (error) {
     /* Keep the previous snapshot; see the note on failing open above. */
   }
+
+  // Read on its own: a missing key rejects, and that means "no ramp", not
+  // "keep the last answer".
+  let rampStartedAt = null;
+  try {
+    const started = Number(await client.get(RAMP_KEY));
+    if (Number.isFinite(started) && started > 0) rampStartedAt = started;
+  } catch (error) {
+    /* No ramp running. */
+  }
+  cached = { ...cached, rampStartedAt };
   return cached;
 }
 
@@ -63,9 +102,16 @@ export async function apiSettings() {
  * untouched at every intensity and every hour of the day.
  */
 export async function admit() {
-  const { enabled, intensity } = await apiSettings();
-  if (!enabled || intensity <= 0) return null;
+  const { enabled, intensity, rampStartedAt } = await apiSettings();
+  if (!enabled) return null;
 
+  const ramp = rampLevel(rampStartedAt, baseLevel(intensity));
+  if (ramp) {
+    if (Math.random() >= ramp.level) return null;
+    return { intensity: MAX_INTENSITY * ramp.level, diurnal: 1 };
+  }
+
+  if (intensity <= 0) return null;
   const diurnal = diurnalFactor(new Date());
   if (Math.random() >= (intensity * diurnal) / MAX_INTENSITY) return null;
   return { intensity, diurnal };

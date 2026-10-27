@@ -70,6 +70,10 @@ export function normalizeScenarios(body: unknown): ScenarioList {
     requiresRestartToRevert: Boolean(
       scenario.requiresRestartToRevert ?? scenario.requiresRestartToRecover,
     ),
+    baseline: scenario.baseline === true,
+    expect: scenario.expect,
+    caveat: scenario.caveat,
+    whereToLook: scenario.whereToLook ?? [],
   }));
   return { scenarios, activeScenarioId };
 }

@@ -17,6 +17,9 @@ import { log } from '../logger';
 
 export const CHAOS_HASH = 'voyager:chaos';
 
+/** When `traffic_peak_ramp` was switched on; both load generators count their steps from it. */
+export const RAMP_STARTED_KEY = 'voyager:loadgen:ramp_started_at';
+
 /** The index scenario S3 drops, recreated exactly as 05-FUNCTIONALITY.md § 3.3 defines it. */
 const BOOKINGS_INDEX = 'idx_bookings_user_id_created_at';
 const CREATE_BOOKINGS_INDEX = `
@@ -69,6 +72,18 @@ export class ChaosStore {
     return (await this.describe()).filter((view) => view.active).map((view) => view.name);
   }
 
+  /** One service's number out of a map flag such as `service_error_rate`; 0 when unset. */
+  async serviceValue(name: string, service: string): Promise<number> {
+    const stored = (await this.raw())[name];
+    if (!stored) return 0;
+    try {
+      const value = Number((JSON.parse(stored) as Record<string, unknown>)[service]);
+      return Number.isFinite(value) ? value : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   /**
    * Apply a partial update. Setting a flag back to its default clears the key
    * rather than storing the default, so `activeFlags()` stays a short, honest
@@ -103,6 +118,7 @@ export class ChaosStore {
 
     const compensated: string[] = [];
     if (await this.recreateBookingsIndex()) compensated.push(BOOKINGS_INDEX);
+    if ((await this.redis.del(RAMP_STARTED_KEY)) > 0) compensated.push(RAMP_STARTED_KEY);
 
     // The services poll the hash every two seconds, so pool sizes, consumer
     // pauses, and leak caches unwind on their own from here. Only the index
@@ -118,6 +134,15 @@ export class ChaosStore {
         await this.dropBookingsIndex();
       } else {
         await this.recreateBookingsIndex();
+      }
+    }
+
+    if ('traffic_peak_ramp' in updates) {
+      if (truthy(updates.traffic_peak_ramp)) {
+        await this.redis.set(RAMP_STARTED_KEY, String(Date.now()), 'NX');
+        log.warn({ chaos: { flag: 'traffic_peak_ramp' } }, 'Traffic ramp started');
+      } else {
+        await this.redis.del(RAMP_STARTED_KEY);
       }
     }
   }

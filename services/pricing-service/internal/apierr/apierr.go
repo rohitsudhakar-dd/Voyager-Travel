@@ -57,6 +57,13 @@ func DatabaseError(err error) *Error {
 		WithCause(err)
 }
 
+// ChaosInjected is the failure service_error_rate asks for.
+func ChaosInjected(service string) *Error {
+	return newError("ChaosInjectedError", "chaos_injected",
+		"Injected failure in "+service+" (service_error_rate).", http.StatusInternalServerError).
+		WithDetails(map[string]any{"flag": "service_error_rate", "service": service})
+}
+
 func Internal(err error) *Error {
 	return newError("VoyagerError", "internal_error",
 		"Something went wrong. Please try again.", http.StatusInternalServerError).

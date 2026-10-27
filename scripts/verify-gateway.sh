@@ -246,15 +246,19 @@ print(sum(1 for f in json.load(open('/tmp/voyager-g-flags.json'))['flags'] if f[
 
 # ------------------------------------------------------------- scenarios --
 
-section 'All 10 scenarios apply and are visible'
+section 'All 14 scenarios apply and are visible'
 
 code=$(admin_get /tmp/voyager-g-scenarios.json /api/v1/admin/scenarios)
 assert 'GET /admin/scenarios is 200' "$code" 200
-assert 'ten scenarios are defined' \
+assert 'fourteen scenarios are defined' \
   "$(python3 -c "
-import json; print(len(json.load(open('/tmp/voyager-g-scenarios.json'))['scenarios']))")" 10
+import json; print(len(json.load(open('/tmp/voyager-g-scenarios.json'))['scenarios']))")" 14
 
-for id in S1 S2 S3 S4 S5 S6 S7 S8 S9 S10; do
+code=$(admin_post /tmp/voyager-g-s.json /api/v1/admin/scenarios/N0/apply)
+assert 'N0 (normal traffic) applies' "$code" 200
+assert 'N0 leaves no active scenario' "$(field /tmp/voyager-g-s.json activeScenario)" ''
+
+for id in E1 E2 T1 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10; do
   code=$(admin_post /tmp/voyager-g-s.json "/api/v1/admin/scenarios/$id/apply")
   if [[ "$code" != 200 ]]; then
     bad "$id applies (HTTP $code)"

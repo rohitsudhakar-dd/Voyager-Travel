@@ -17,6 +17,7 @@ export const CHAOS_GROUPS = [
   'Frontend',
   'LLM',
   'Meta',
+  'Traffic',
 ] as const;
 
 export const chaosGroupSchema = z.enum(CHAOS_GROUPS);
@@ -59,6 +60,15 @@ export type ChaosCatalog = z.infer<typeof chaosCatalogSchema>;
 export const chaosUpdateSchema = z.record(chaosValueSchema);
 export type ChaosUpdate = z.infer<typeof chaosUpdateSchema>;
 
+/** One place in Datadog to watch while a scenario runs. `kind` + `query` make it a link. */
+export const scenarioLookSchema = z.object({
+  place: z.string(),
+  look: z.string(),
+  kind: z.enum(['logs', 'traces', 'errors', 'monitors', 'dashboards', 'rum', 'apm']).optional(),
+  query: z.string().optional(),
+});
+export type ScenarioLook = z.infer<typeof scenarioLookSchema>;
+
 export const scenarioSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -68,6 +78,11 @@ export const scenarioSchema = z.object({
   active: z.boolean(),
   /** S7 is the documented exception that needs a single-service restart. */
   requiresRestartToRevert: z.boolean().optional(),
+  /** N0: resets everything to normal traffic rather than becoming active. */
+  baseline: z.boolean().optional(),
+  expect: z.string().optional(),
+  caveat: z.string().optional(),
+  whereToLook: z.array(scenarioLookSchema).optional(),
 });
 export type Scenario = z.infer<typeof scenarioSchema>;
 
