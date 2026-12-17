@@ -29,32 +29,34 @@ export function ScenarioPanel() {
   const active = list.find((scenario) => scenario.active);
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-heading-lg">Scenarios</h1>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-4">
+        <div>
+          <h1 className="text-[22px] font-semibold tracking-tight text-fg">Scenarios</h1>
+          <p className="mt-1 max-w-2xl text-[13px] text-fg-muted">
+            Normal traffic runs continuously in the background. Applying a scenario clears whatever
+            was active first (<span className="font-mono text-fg">env:{ddEnv}</span>). Signals
+            appear in 1–2 min; monitors evaluate in 5–10 min.
+          </p>
+        </div>
 
-      <p className="text-body-sm text-fg-muted">
-        Normal traffic always runs in the background. Apply one scenario at a time: applying
-        clears whatever was running first. Each card says what changes and where it shows up in
-        Datadog (env <span className="font-mono text-fg">{ddEnv}</span>). Most signals appear
-        within 1–2 minutes; monitors evaluate over 5–10 minutes.
-      </p>
-
-      {/* Reached for mid-sentence, without looking. Hence the size. */}
-      <button
-        type="button"
-        disabled={reset.isPending}
-        data-testid="reset-all-chaos"
-        onClick={() =>
-          reset.mutate(undefined, {
-            onSuccess: () => toast.success('All chaos cleared'),
-            onError: (error) => toast.danger('Reset failed', errorMessage(error)),
-          })
-        }
-        className="flex h-12 w-full items-center justify-center gap-2 rounded-md bg-danger-500 text-heading-sm font-bold uppercase tracking-wide text-white hover:bg-danger-700 disabled:opacity-60"
-      >
-        <AlertOctagon aria-hidden className="h-5 w-5" />
-        Reset all chaos
-      </button>
+        {/* Always visible, quick-reach reset */}
+        <button
+          type="button"
+          disabled={reset.isPending}
+          data-testid="reset-all-chaos"
+          onClick={() =>
+            reset.mutate(undefined, {
+              onSuccess: () => toast.success('All chaos cleared'),
+              onError: (error) => toast.danger('Reset failed', errorMessage(error)),
+            })
+          }
+          className="inline-flex items-center gap-1.5 rounded-md bg-danger-500 px-3.5 py-2 text-[12px] font-semibold uppercase tracking-wide text-white transition-colors hover:bg-danger-700 disabled:opacity-60"
+        >
+          <AlertOctagon aria-hidden className="h-4 w-4" />
+          Reset all chaos
+        </button>
+      </div>
 
       {active ? (
         <Alert intent="warning" title={`Running now: ${active.id} — ${active.title}`}>

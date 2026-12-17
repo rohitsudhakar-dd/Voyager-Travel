@@ -18,10 +18,17 @@ export function StatusPanel() {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-baseline justify-between gap-3">
-        <h1 className="text-heading-lg">Status</h1>
-        <p className="font-mono text-mono-sm text-fg-subtle">polling every 5s</p>
+    <div className="space-y-5">
+      <div className="flex items-end justify-between gap-3 border-b border-border pb-4">
+        <div>
+          <h1 className="text-[22px] font-semibold tracking-tight text-fg">System Status</h1>
+          <p className="mt-1 text-[13px] text-fg-muted">
+            Live readiness, RED metrics, and data-layer vitals.
+          </p>
+        </div>
+        <p className="rounded border border-border bg-bg-elevated px-2 py-0.5 font-mono text-[11px] tabular-nums text-fg-muted">
+          poll: 5s
+        </p>
       </div>
 
       {status.isPending ? (

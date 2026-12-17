@@ -50,15 +50,20 @@ export function ChaosPanel() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-heading-lg">Chaos flags</h1>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
+        <div>
+          <h1 className="text-[22px] font-semibold tracking-tight text-fg">Chaos Flags</h1>
+          <p className="mt-1 text-[13px] text-fg-muted">
+            Direct control over individual fault-injection flags across all services.
+          </p>
+        </div>
         <button
           type="button"
           disabled={reset.isPending}
           data-testid="reset-all-chaos-inline"
           onClick={() => reset.mutate()}
-          className="text-body-sm text-danger-500 hover:underline disabled:opacity-50"
+          className="rounded-md border border-danger-500/40 bg-danger-500/10 px-3 py-1.5 text-[12px] font-medium text-danger-500 transition-colors hover:bg-danger-500 hover:text-white disabled:opacity-50"
         >
           Reset everything
         </button>

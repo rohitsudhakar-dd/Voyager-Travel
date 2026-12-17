@@ -97,25 +97,37 @@
 }
 
 /* Voyager Ops. Scoped to the /admin subtree so it can never leak into the
-   storefront -- nobody should confuse the chaos panel for the shop. */
+   storefront -- nobody should confuse the chaos panel for the shop.
+   Palette & flat border-depth tokens inspired by awesome-claude-design
+   (Linear Editorial Minimalism x ClickHouse Data-Dense Pro). */
 [data-theme='ops'] {
-  --v-bg: #0b0f1a;
-  --v-bg-elevated: #141a29;
-  --v-bg-sunken: #070a12;
-  --v-border: #232b3d;
-  --v-border-strong: #33405c;
-  --v-text: #e6eaf2;
-  --v-text-muted: #8b95ad;
+  --v-bg: #0c0d10;
+  --v-bg-elevated: #14151a;
+  --v-bg-sunken: #08090c;
+  --v-border: #23252d;
+  --v-border-strong: #343746;
+  --v-text: #f3f4f6;
+  --v-text-muted: #8a8f98;
 
-  /* Ops accent -- violet, so the chaos panel never reads as the storefront */
-  --v-brand-600: #7c5cfc;
-  --v-brand-500: #9277ff;
-  --v-brand-700: #6240e0;
+  /* Surgical Linear accent -- used as punctuation on primary actions & focus rings */
+  --v-brand-500: #6f7bf0;
+  --v-brand-600: #5e6ad2;
+  --v-brand-700: #4e5acb;
 
-  /* Status colours run hotter in the dark UI */
-  --v-success-500: #32d583;
-  --v-warning-500: #fdb022;
-  --v-danger-500: #ff6b5e;
+  /* Crisp dark-mode semantic statuses */
+  --v-success-500: #3dd68c;
+  --v-warning-500: #f5a623;
+  --v-danger-500: #ff5c5c;
+  --v-danger-700: #e04848;
+  --v-info-500: #52a9ff;
+
+  /* Tighter radii & flat border-based depth (max 8px, no card shadows) */
+  --v-radius-sm: 4px;
+  --v-radius-md: 6px;
+  --v-radius-lg: 8px;
+  --v-shadow-xs: none;
+  --v-shadow-sm: none;
+  --v-shadow-md: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 @media (prefers-reduced-motion: reduce) {
