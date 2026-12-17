@@ -147,7 +147,17 @@ assert_contains 'the refusal names the file an operator has to go read' \
 
 # And the other half: armed, the overlay must still bind loopback only. The
 # deny list above is about the production file; this is about the local one.
-dev_json=$(docker compose -f docker-compose.yml -f docker-compose.dev.yml config --format json 2>/dev/null)
+#
+# Rendered through its own env file rather than the host's .env. A deployed
+# host keeps VOYAGER_DEV_BIND_ADDR empty on purpose -- that is what the check
+# above just proved -- so reading .env there would fail this assertion for the
+# exact reason the previous one passed.
+armed_env=$(mktemp)
+sed -e '/^VOYAGER_DEV_BIND_ADDR=/d' .env >"$armed_env" 2>/dev/null
+printf '\nVOYAGER_DEV_BIND_ADDR=127.0.0.1\n' >>"$armed_env"
+dev_json=$(docker compose --env-file "$armed_env" \
+  -f docker-compose.yml -f docker-compose.dev.yml config --format json 2>/dev/null)
+rm -f "$armed_env"
 if [[ -z "$dev_json" ]]; then
   bad 'the dev overlay does not render even with VOYAGER_DEV_BIND_ADDR set -- is it set in .env?'
 else
