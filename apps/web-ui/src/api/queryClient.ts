@@ -64,6 +64,7 @@ export const queryKeys = {
 
   chaos: ['admin', 'chaos'] as const,
   scenarios: ['admin', 'scenarios'] as const,
+  labs: ['admin', 'labs'] as const,
   adminStatus: ['admin', 'status'] as const,
   /** Read by the storefront, not the console: the frontend_* flag subset. */
   frontendChaos: ['admin', 'chaos', 'frontend'] as const,

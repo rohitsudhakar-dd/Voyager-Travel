@@ -42,6 +42,8 @@ export const state = {
   conversations: new Map<string, Conversation>(),
   chaos: defaultValues(),
   activeScenarioId: null as string | null,
+  activeLabId: null as string | null,
+  activeLabStartedAt: null as number | null,
   loadgen: {
     api: { enabled: false, intensity: 'off', vus: 0 },
     browser: { enabled: false, concurrency: 0 },

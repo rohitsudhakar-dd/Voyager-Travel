@@ -1,4 +1,4 @@
-import { Activity, Database, FlaskConical, Gauge, Layers } from 'lucide-react';
+import { Activity, Database, FlaskConical, Gauge, GraduationCap, Layers } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { adminSecret, clearAdminSecret, setAdminSecret } from '@/api/tokens';
@@ -7,11 +7,13 @@ import { Badge, Button, Card, CardBody, Input } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { ChaosPanel } from './ChaosPanel';
 import { DataPanel } from './DataPanel';
+import { LabPanel } from './LabPanel';
 import { LoadPanel } from './LoadPanel';
 import { ScenarioPanel } from './ScenarioPanel';
 import { StatusPanel } from './StatusPanel';
 
 const SECTIONS = [
+  { id: 'lab', label: 'Support Lab', icon: GraduationCap },
   { id: 'chaos', label: 'Chaos', icon: FlaskConical },
   { id: 'scenarios', label: 'Scenarios', icon: Layers },
   { id: 'load', label: 'Load', icon: Gauge },
@@ -87,12 +89,13 @@ function SecretGate({ onAuthorised }: { onAuthorised: () => void }) {
 
 function Console({ onSignOut }: { onSignOut: () => void }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const section = (searchParams.get('section') ?? 'chaos') as SectionId;
+  const section = (searchParams.get('section') ?? 'lab') as SectionId;
 
   const status = useAdminStatus(true);
   const chaos = useChaosCatalog(true);
 
   const reportedFlags = (status.data as { activeFlags?: string[] } | undefined)?.activeFlags;
+  const activeLabId = (status.data as { activeLabId?: string | null } | undefined)?.activeLabId;
   const activeCount =
     status.data?.activeFlagCount ?? reportedFlags?.length ?? chaos.data?.activeFlags?.length ?? 0;
 
@@ -109,17 +112,28 @@ function Console({ onSignOut }: { onSignOut: () => void }) {
           <span data-testid="admin-version">{status.data?.version ?? '—'}</span>
         </span>
 
-        <Badge
-          intent={activeCount > 0 ? 'danger' : 'neutral'}
-          dot
-          data-testid="active-chaos-count"
-          className={cn(
-            'whitespace-nowrap',
-            activeCount > 0 && 'shadow-[0_0_12px_var(--v-danger-500)]',
-          )}
-        >
-          {activeCount} chaos {activeCount === 1 ? 'flag' : 'flags'} on
-        </Badge>
+        {activeLabId ? (
+          <Badge
+            intent="warning"
+            dot
+            data-testid="active-lab-badge"
+            className="whitespace-nowrap font-mono"
+          >
+            Lab: {activeLabId}
+          </Badge>
+        ) : (
+          <Badge
+            intent={activeCount > 0 ? 'danger' : 'neutral'}
+            dot
+            data-testid="active-chaos-count"
+            className={cn(
+              'whitespace-nowrap',
+              activeCount > 0 && 'shadow-[0_0_12px_var(--v-danger-500)]',
+            )}
+          >
+            {activeCount} chaos {activeCount === 1 ? 'flag' : 'flags'} on
+          </Badge>
+        )}
 
         <Button
           variant="ghost"
@@ -170,6 +184,7 @@ function Console({ onSignOut }: { onSignOut: () => void }) {
         </nav>
 
         <main className="min-w-0 flex-1 p-4">
+          {section === 'lab' ? <LabPanel /> : null}
           {section === 'chaos' ? <ChaosPanel /> : null}
           {section === 'scenarios' ? <ScenarioPanel /> : null}
           {section === 'load' ? <LoadPanel /> : null}

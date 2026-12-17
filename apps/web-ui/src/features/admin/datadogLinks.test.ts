@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { datadogLink, datadogOrigin } from './datadogLinks';
+import { datadogLink, datadogOrigin, datadogWorkspaceLinks } from './datadogLinks';
 
 describe('datadogOrigin', () => {
   it('puts the bare-domain sites under app.', () => {
@@ -30,7 +30,37 @@ describe('datadogLink', () => {
     ).toBe('https://app.datadoghq.com/monitors/manage?q=error%20rate');
   });
 
+  it('supports dbm, dsm, profiler, llm, and infra links', () => {
+    expect(datadogLink({ place: 'DBM', look: '', kind: 'dbm' }, 'datadoghq.com', 'demo')).toBe(
+      'https://app.datadoghq.com/databases/list',
+    );
+    expect(datadogLink({ place: 'DSM', look: '', kind: 'dsm' }, 'datadoghq.com', 'demo')).toBe(
+      'https://app.datadoghq.com/data-streams',
+    );
+    expect(datadogLink({ place: 'LLM', look: '', kind: 'llm' }, 'datadoghq.com', 'demo')).toBe(
+      'https://app.datadoghq.com/llm/traces',
+    );
+    expect(
+      datadogLink(
+        { place: 'Profiler', look: '', kind: 'profiler', query: 'service:voyager-pricing' },
+        'datadoghq.com',
+        'demo',
+      ),
+    ).toBe(
+      `https://app.datadoghq.com/profiling/explorer?query=${encodeURIComponent('service:voyager-pricing env:demo')}`,
+    );
+  });
+
   it('has no link without a kind', () => {
     expect(datadogLink({ place: 'Somewhere', look: '' }, 'datadoghq.com', 'prod')).toBeNull();
+  });
+});
+
+describe('datadogWorkspaceLinks', () => {
+  it('returns spoiler-free links scoped to env', () => {
+    const links = datadogWorkspaceLinks('us5.datadoghq.com', 'demo');
+    expect(links.length).toBeGreaterThanOrEqual(10);
+    const traces = links.find((l) => l.id === 'traces');
+    expect(traces?.href).toBe('https://us5.datadoghq.com/apm/traces?query=env%3Ademo');
   });
 });

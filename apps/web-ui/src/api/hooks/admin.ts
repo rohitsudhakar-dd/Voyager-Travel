@@ -5,7 +5,10 @@ import type {
   ChaosFlag,
   ChaosUpdate,
   ChaosValue,
+  LabCase,
+  LabList,
   LoadgenRequest,
+  RandomLabRequest,
   Scenario,
   ScenarioList,
 } from '@voyager/shared-schemas';
@@ -111,7 +114,9 @@ export function useResetChaos() {
     onSuccess: (catalog) => {
       queryClient.setQueryData(queryKeys.chaos, normalizeChaosCatalog(catalog));
       void queryClient.invalidateQueries({ queryKey: queryKeys.scenarios });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.labs });
       void queryClient.invalidateQueries({ queryKey: queryKeys.frontendChaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminStatus });
     },
   });
 }
@@ -153,7 +158,71 @@ export function useRevertScenario() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.scenarios });
       void queryClient.invalidateQueries({ queryKey: queryKeys.chaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.labs });
       void queryClient.invalidateQueries({ queryKey: queryKeys.frontendChaos });
+    },
+  });
+}
+
+export function useLabs(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.labs,
+    queryFn: ({ signal }) => request<LabList>(endpoints.admin.labs, { admin: true, signal }),
+    enabled,
+  });
+}
+
+export function useStartLab() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (labId: string) =>
+      request<{ status: string; labId: string; lab: LabCase }>(endpoints.admin.labStart(labId), {
+        method: 'POST',
+        admin: true,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.labs });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.scenarios });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.frontendChaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminStatus });
+    },
+  });
+}
+
+export function useStartRandomLab() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (filters: RandomLabRequest) =>
+      request<{ status: string; labId: string; lab: LabCase }>(endpoints.admin.labRandom, {
+        method: 'POST',
+        body: filters,
+        admin: true,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.labs });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.scenarios });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.frontendChaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminStatus });
+    },
+  });
+}
+
+export function useStopLab() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      request<{ status: string }>(endpoints.admin.labStop, {
+        method: 'POST',
+        admin: true,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.labs });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.scenarios });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.frontendChaos });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminStatus });
     },
   });
 }

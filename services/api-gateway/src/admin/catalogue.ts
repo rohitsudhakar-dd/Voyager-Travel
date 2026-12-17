@@ -32,7 +32,19 @@ export interface LoadgenSettings {
 export interface WhereToLook {
   place: string;
   look: string;
-  kind?: 'logs' | 'traces' | 'errors' | 'monitors' | 'dashboards' | 'rum' | 'apm';
+  kind?:
+    | 'logs'
+    | 'traces'
+    | 'errors'
+    | 'monitors'
+    | 'dashboards'
+    | 'rum'
+    | 'apm'
+    | 'dbm'
+    | 'dsm'
+    | 'profiler'
+    | 'llm'
+    | 'infra';
   query?: string;
 }
 
@@ -52,6 +64,45 @@ export interface ScenarioDefinition {
   flags: Record<string, boolean | number | string | Record<string, number>>;
 }
 
+export interface LabHintDefinition {
+  level: number;
+  title: string;
+  body: string;
+}
+
+export interface LabQuestionDefinition {
+  id: string;
+  prompt: string;
+  options: Array<{ id: string; label: string }>;
+  correctOptionId: string;
+  explanation: string;
+}
+
+export interface LabSolutionDefinition {
+  summary: string;
+  remediation: string;
+  walkthrough: WhereToLook[];
+  certObjectives: string[];
+}
+
+export interface LabCaseDefinition {
+  id: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  priority: 'P1' | 'P2' | 'P3';
+  certification: string;
+  products: string[];
+  title: string;
+  reporter: string;
+  ticket: string;
+  expectedSignalWindow: string;
+  loadMultiplier?: number;
+  requiresRestartToRecover?: boolean;
+  flags: Record<string, boolean | number | string | Record<string, number>>;
+  hints: LabHintDefinition[];
+  diagnosisQuestions: LabQuestionDefinition[];
+  solution: LabSolutionDefinition;
+}
+
 const CATALOGUE_DIR = process.env.SCENARIOS_DIR ?? '/app/scenarios';
 
 function load<T>(file: string, key: string): T[] {
@@ -64,9 +115,11 @@ export const SCENARIOS: ScenarioDefinition[] = load<ScenarioDefinition>(
   'scenarios.json',
   'scenarios',
 );
+export const LABS: LabCaseDefinition[] = load<LabCaseDefinition>('labs.json', 'labs');
 
 const BY_NAME = new Map(FLAGS.map((flag) => [flag.name, flag]));
 const SCENARIO_BY_ID = new Map(SCENARIOS.map((scenario) => [scenario.id, scenario]));
+const LAB_BY_ID = new Map(LABS.map((entry) => [entry.id.toUpperCase(), entry]));
 
 export function flag(name: string): FlagDefinition | undefined {
   return BY_NAME.get(name);
@@ -74,6 +127,10 @@ export function flag(name: string): FlagDefinition | undefined {
 
 export function scenario(id: string): ScenarioDefinition | undefined {
   return SCENARIO_BY_ID.get(id.toUpperCase());
+}
+
+export function labCase(id: string): LabCaseDefinition | undefined {
+  return LAB_BY_ID.get(id.toUpperCase());
 }
 
 /**

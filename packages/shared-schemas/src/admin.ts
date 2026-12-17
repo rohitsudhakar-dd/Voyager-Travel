@@ -60,11 +60,26 @@ export type ChaosCatalog = z.infer<typeof chaosCatalogSchema>;
 export const chaosUpdateSchema = z.record(chaosValueSchema);
 export type ChaosUpdate = z.infer<typeof chaosUpdateSchema>;
 
-/** One place in Datadog to watch while a scenario runs. `kind` + `query` make it a link. */
+/** One place in Datadog to watch while a scenario or lab runs. `kind` + `query` make it a link. */
 export const scenarioLookSchema = z.object({
   place: z.string(),
   look: z.string(),
-  kind: z.enum(['logs', 'traces', 'errors', 'monitors', 'dashboards', 'rum', 'apm']).optional(),
+  kind: z
+    .enum([
+      'logs',
+      'traces',
+      'errors',
+      'monitors',
+      'dashboards',
+      'rum',
+      'apm',
+      'dbm',
+      'dsm',
+      'profiler',
+      'llm',
+      'infra',
+    ])
+    .optional(),
   query: z.string().optional(),
 });
 export type ScenarioLook = z.infer<typeof scenarioLookSchema>;
@@ -174,3 +189,77 @@ export const frontendChaosSchema = z.object({
   }),
 });
 export type FrontendChaosResponse = z.infer<typeof frontendChaosSchema>;
+
+// ---------------------------------------------------------------------------
+// Support & Certification Troubleshooting Lab
+// ---------------------------------------------------------------------------
+
+export const labDifficultySchema = z.enum(['easy', 'medium', 'hard']);
+export type LabDifficulty = z.infer<typeof labDifficultySchema>;
+
+export const labPrioritySchema = z.enum(['P1', 'P2', 'P3']);
+export type LabPriority = z.infer<typeof labPrioritySchema>;
+
+export const labHintSchema = z.object({
+  level: z.number().int().min(1).max(3),
+  title: z.string(),
+  body: z.string(),
+});
+export type LabHint = z.infer<typeof labHintSchema>;
+
+export const labQuestionOptionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+});
+export type LabQuestionOption = z.infer<typeof labQuestionOptionSchema>;
+
+export const labQuestionSchema = z.object({
+  id: z.string(),
+  prompt: z.string(),
+  options: z.array(labQuestionOptionSchema),
+  correctOptionId: z.string(),
+  explanation: z.string(),
+});
+export type LabQuestion = z.infer<typeof labQuestionSchema>;
+
+export const labSolutionSchema = z.object({
+  summary: z.string(),
+  remediation: z.string(),
+  walkthrough: z.array(scenarioLookSchema),
+  certObjectives: z.array(z.string()),
+});
+export type LabSolution = z.infer<typeof labSolutionSchema>;
+
+export const labCaseSchema = z.object({
+  id: z.string(),
+  difficulty: labDifficultySchema,
+  priority: labPrioritySchema,
+  certification: z.string(),
+  products: z.array(z.string()),
+  title: z.string(),
+  reporter: z.string(),
+  ticket: z.string(),
+  expectedSignalWindow: z.string(),
+  loadMultiplier: z.number().optional(),
+  requiresRestartToRecover: z.boolean().optional(),
+  flags: z.record(chaosValueSchema),
+  hints: z.array(labHintSchema),
+  diagnosisQuestions: z.array(labQuestionSchema),
+  solution: labSolutionSchema,
+  active: z.boolean().optional(),
+});
+export type LabCase = z.infer<typeof labCaseSchema>;
+
+export const labListSchema = z.object({
+  labs: z.array(labCaseSchema),
+  activeLabId: z.string().nullable(),
+  activeLabStartedAt: z.number().nullable(),
+});
+export type LabList = z.infer<typeof labListSchema>;
+
+export const randomLabRequestSchema = z.object({
+  difficulty: labDifficultySchema.optional(),
+  certification: z.string().optional(),
+  excludeIds: z.array(z.string()).optional(),
+});
+export type RandomLabRequest = z.infer<typeof randomLabRequestSchema>;

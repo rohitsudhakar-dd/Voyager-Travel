@@ -1,0 +1,1781 @@
+{
+  "$comment": "Hands-on Datadog Tech Support & Certification Troubleshooting Lab cases. Every case injects real chaos flags into Voyager so learners diagnose genuine traces, logs, metrics, RUM sessions, DBM plans, DSM lag, profiles, and LLM spans in Datadog.",
+  "labs": [
+    {
+      "id": "CASE-101",
+      "difficulty": "easy",
+      "priority": "P2",
+      "certification": "Log Management",
+      "products": ["Log Management", "Error Tracking", "Monitors", "Dashboards"],
+      "title": "Intermittent 500s across Search, Checkout, and Account",
+      "reporter": "Maya Lin — On-Call SRE, Voyager Travel",
+      "ticket": "Customers started reporting HTTP 500 errors across multiple pages (flight search, checkout, and account) about 3 minutes ago. We pinged the search, booking, and payment teams and they all say their services look completely green. Can you help us pinpoint where these 500s are originating in Datadog and confirm whether any downstream dependency is failing?",
+      "expectedSignalWindow": "Error logs and traces appear within 1–2 minutes; gateway error-rate monitor alerts within ~5 minutes.",
+      "flags": {
+        "service_error_rate": {
+          "voyager-gateway": 0.25
+        }
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Start at the edge of the request path",
+          "body": "Open Log Explorer or the Voyager — Service Overview dashboard and group errors by `service`. Look at which service is emitting `status:error` logs while downstream services stay quiet."
+        },
+        {
+          "level": 2,
+          "title": "Inspect the error attributes in Log Explorer",
+          "body": "Filter logs with `service:voyager-gateway status:error` and open an error log's JSON attributes. Look at `error.kind`, `http.status_code`, and click the correlated Trace tab."
+        },
+        {
+          "level": 3,
+          "title": "Confirm in Error Tracking and APM",
+          "body": "In Error Tracking scoped to `service:voyager-gateway`, you'll see a single grouped issue (`ChaosInjectedError`). In APM traces, the error begins and ends on the `voyager-gateway` root span with no red child spans."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Which service is the root cause of the 500 errors?",
+          "options": [
+            { "id": "a", "label": "voyager-gateway (failing at the edge before/without downstream failure)" },
+            { "id": "b", "label": "voyager-search (returning 500s to the gateway)" },
+            { "id": "c", "label": "voyager-booking (database connection failure)" },
+            { "id": "d", "label": "Postgres database rejecting queries" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "The error logs and APM traces show failures originating directly inside `voyager-gateway` with no failing downstream spans."
+        },
+        {
+          "id": "q2",
+          "prompt": "What Datadog feature lets you jump directly from a `status:error` log line to its full distributed request trace?",
+          "options": [
+            { "id": "a", "label": "Trace-Log Correlation via `dd.trace_id` and `dd.span_id` injection" },
+            { "id": "b", "label": "Synthetic Browser Test assertions" },
+            { "id": "c", "label": "Host Map container tagging" },
+            { "id": "d", "label": "Database Explain Plan sampling" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "With `DD_LOGS_INJECTION=true`, Datadog injects `dd.trace_id` and `dd.span_id` into structured logs so you can pivot seamlessly between Log Explorer and APM."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Log Management): Why should you create a Facet on attributes like `error.kind` or `service`?",
+          "options": [
+            { "id": "a", "label": "Facets enable fast filtering, grouping, and analytics/aggregations across logs in Log Explorer and Dashboards" },
+            { "id": "b", "label": "Facets are required before the Datadog Agent will collect logs from a container" },
+            { "id": "c", "label": "Facets automatically redact PII from log payloads" },
+            { "id": "d", "label": "Facets prevent logs from being archived to S3" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Facets index qualitative attributes so you can filter, group-by, and build Top Lists or Timeseries widgets in Log Analytics and Log Monitors."
+        }
+      ],
+      "solution": {
+        "summary": "`voyager-gateway` was configured to fail 25% of incoming storefront requests with HTTP 500 (`ChaosInjectedError`). Downstream Go and Python services remained healthy.",
+        "remediation": "Isolate the bad gateway config/deploy, roll back or fix the edge handler, and verify the `[Voyager] voyager-gateway error rate` monitor recovers.",
+        "walkthrough": [
+          {
+            "place": "Log Explorer",
+            "look": "Filter `service:voyager-gateway status:error` to see `ChaosInjectedError` log lines",
+            "kind": "logs",
+            "query": "service:voyager-gateway status:error"
+          },
+          {
+            "place": "Error Tracking",
+            "look": "Single grouped issue on `voyager-gateway`",
+            "kind": "errors",
+            "query": "service:voyager-gateway"
+          },
+          {
+            "place": "Monitors",
+            "look": "`[Voyager] voyager-gateway error rate` alert",
+            "kind": "monitors",
+            "query": "voyager-gateway error rate"
+          }
+        ],
+        "certObjectives": [
+          "Log Explorer search syntax (`service:`, `status:`)",
+          "Trace-Log correlation (`dd.trace_id` / `dd.span_id`)",
+          "Error Tracking issue grouping",
+          "Unified Service Tagging (`env`, `service`, `version`)"
+        ]
+      }
+    },
+    {
+      "id": "CASE-102",
+      "difficulty": "easy",
+      "priority": "P2",
+      "certification": "APM & Distributed Tracing",
+      "products": ["APM", "Service Map", "Dashboards"],
+      "title": "Flight searches taking ~2s and missing one airline provider",
+      "reporter": "Carlos Mendez — Search Engineering Lead",
+      "ticket": "Flight searches just jumped to nearly 2 seconds across the board, and our QA team noticed results are missing inventory from one of our four GDS providers. Management thinks `voyager-search` has a Go performance bug. Prove whether the latency is in our code or in an upstream/downstream dependency, and identify which provider is down.",
+      "expectedSignalWindow": "Slow spans and partial-result metrics appear within 1–2 minutes.",
+      "flags": {
+        "gds_latency_ms": 1800,
+        "gds_latency_mode": "fixed",
+        "gds_provider_down": "TRVP"
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Open APM Traces for voyager-search",
+          "body": "Filter APM Traces by `service:voyager-search` and click into a trace taking >1.5s. Look at the flame graph waterfall."
+        },
+        {
+          "level": 2,
+          "title": "Compare self-time vs. downstream span time",
+          "body": "In the trace flame graph, check how much time is spent in `voyager-search` itself versus the parallel child spans calling `mock-gds` providers."
+        },
+        {
+          "level": 3,
+          "title": "Check provider tags & Service Overview",
+          "body": "Inspect the failing/timing-out `mock-gds` span tags (or the `GDS provider latency p95 by provider` widget on `Voyager — Service Overview`). Provider `TRVP` is timing out while all GDS calls have ~1800ms added latency."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Where is the majority of the search latency being spent, and which GDS provider is down?",
+          "options": [
+            { "id": "a", "label": "In `mock-gds` third-party provider spans; provider `TRVP` is timing out" },
+            { "id": "b", "label": "In `voyager-search` Redis cache deserialization; provider `AMDS` is down" },
+            { "id": "c", "label": "In `voyager-pricing` Go fare-rule evaluation; provider `SABR` is down" },
+            { "id": "d", "label": "In `voyager-gateway` TLS handshake; provider `DRCT` is down" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "The APM flame graph shows `voyager-search` waiting on parallel `mock-gds` HTTP calls, with `TRVP` timing out and causing partial results."
+        },
+        {
+          "id": "q2",
+          "prompt": "In an APM Flame Graph, which metric tells you whether a service is doing slow work itself vs. waiting on a downstream call?",
+          "options": [
+            { "id": "a", "label": "Execution Time / Self Time (time not spent in child spans) vs. Total Duration" },
+            { "id": "b", "label": "Container restart count" },
+            { "id": "c", "label": "HTTP response Content-Length" },
+            { "id": "d", "label": "Log ingestion byte rate" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "APM's Flame Graph and Execution Time breakdown distinguish time spent inside a service's own code from time spent waiting on downstream spans."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (APM): What does the APM Service Map show automatically from distributed traces?",
+          "options": [
+            { "id": "a", "label": "Service-to-service dependencies, traffic flow, and monitor/error status across upstream and downstream services" },
+            { "id": "b", "label": "Only static dependencies declared in docker-compose.yml" },
+            { "id": "c", "label": "Browser DOM rendering timelines" },
+            { "id": "d", "label": "Postgres table schemas" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Datadog's Service Map is dynamically generated from trace context propagation between services, highlighting dependencies and health."
+        }
+      ],
+      "solution": {
+        "summary": "All `mock-gds` responses had 1800ms of fixed latency added, and provider `TRVP` was completely down (timing out), causing partial search results while `voyager-search`'s own execution time stayed tiny.",
+        "remediation": "Circuit-break or shed traffic to `TRVP`, tighten per-provider client timeouts, and escalate latency to the third-party GDS vendor with APM trace evidence.",
+        "walkthrough": [
+          {
+            "place": "APM Traces",
+            "look": "Slow `voyager-search` traces (>1.5s) showing time spent in `mock-gds` child spans",
+            "kind": "traces",
+            "query": "service:voyager-search @duration:>1.5s"
+          },
+          {
+            "place": "Service Map",
+            "look": "Dependency edge from `voyager-search` to `mock-gds`",
+            "kind": "apm",
+            "query": "voyager-search"
+          },
+          {
+            "place": "Voyager — Service Overview",
+            "look": "GDS provider latency p95 by provider & partial results per second",
+            "kind": "dashboards",
+            "query": "Voyager"
+          }
+        ],
+        "certObjectives": [
+          "Reading APM Flame Graphs (self-time vs. downstream wait)",
+          "Service Map dependency analysis",
+          "Filtering traces by `@duration` and span tags"
+        ]
+      }
+    },
+    {
+      "id": "CASE-103",
+      "difficulty": "easy",
+      "priority": "P3",
+      "certification": "Digital Experience (RUM & Synthetics)",
+      "products": ["RUM", "Session Replay", "Error Tracking"],
+      "title": "Users report broken UI and page jumps, but APM is 100% green",
+      "reporter": "Priya Nair — Product Manager, Storefront",
+      "ticket": "Customer support is receiving complaints that the flight results page jumps unexpectedly after loading and occasionally crashes with an error. Backend engineers checked APM and say every API is returning 200 OK with normal latency. Investigate what is happening on the client side.",
+      "expectedSignalWindow": "Visible within 1–2 minutes as browser loadgen sessions navigate search results.",
+      "flags": {
+        "frontend_js_error_rate": 0.08,
+        "frontend_layout_shift": true
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Look beyond backend APM",
+          "body": "When APM is green but users complain, open **RUM Sessions** or the **Voyager — Frontend Experience** dashboard."
+        },
+        {
+          "level": 2,
+          "title": "Filter RUM by errors and Core Web Vitals",
+          "body": "In RUM Explorer, search `@type:error` to inspect client-side JavaScript exceptions, and check CLS (Cumulative Layout Shift) on the search results view."
+        },
+        {
+          "level": 3,
+          "title": "Watch a Session Replay",
+          "body": "Open a RUM session with an error or poor CLS and play back the Session Replay — you'll see a delayed banner shifting the layout after first paint and uncaught JS errors."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What two frontend issues are degrading the user experience?",
+          "options": [
+            { "id": "a", "label": "Client-side JavaScript exceptions and Cumulative Layout Shift (CLS) from a delayed banner" },
+            { "id": "b", "label": "API Gateway 502 Bad Gateway errors and DNS timeouts" },
+            { "id": "c", "label": "Postgres connection pool exhaustion" },
+            { "id": "d", "label": "Kafka consumer lag on notifications" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "RUM captures browser-side uncaught exceptions and Core Web Vitals (specifically CLS regressions) that never appear in backend APM."
+        },
+        {
+          "id": "q2",
+          "prompt": "Which Core Web Vital specifically measures unexpected visual movement of page elements after paint?",
+          "options": [
+            { "id": "a", "label": "CLS (Cumulative Layout Shift)" },
+            { "id": "b", "label": "LCP (Largest Contentful Paint)" },
+            { "id": "c", "label": "INP (Interaction to Next Paint)" },
+            { "id": "d", "label": "TTFB (Time to First Byte)" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "CLS measures visual stability — how much visible content shifts unexpectedly during the page lifecycle."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (RUM): Why should you upload JavaScript source maps to Datadog?",
+          "options": [
+            { "id": "a", "label": "So RUM Error Tracking unminifies production stack traces back to original TypeScript/React filenames and line numbers" },
+            { "id": "b", "label": "So RUM can intercept backend Postgres queries" },
+            { "id": "c", "label": "To enable browser cookies on HTTP sites" },
+            { "id": "d", "label": "To reduce Datadog Agent CPU usage on the host" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Uploading source maps via `datadog-ci sourcemaps upload` lets Datadog map minified bundle stack frames back to readable source code."
+        }
+      ],
+      "solution": {
+        "summary": "A frontend-only regression injected an 8% client-side JS error rate on results rendering plus a delayed-insert banner without reserved height, spiking CLS while backend APM remained 100% healthy.",
+        "remediation": "Reserve explicit container height/skeleton space for banners to eliminate CLS, guard the throwing render path, and verify source maps in RUM Error Tracking.",
+        "walkthrough": [
+          {
+            "place": "RUM Explorer (Errors)",
+            "look": "Client-side JavaScript errors on `voyager-web`",
+            "kind": "rum",
+            "query": "@type:error"
+          },
+          {
+            "place": "Voyager — Frontend Experience",
+            "look": "JavaScript errors per 100 views and CLS p75",
+            "kind": "dashboards",
+            "query": "Voyager"
+          }
+        ],
+        "certObjectives": [
+          "RUM Explorer event types (`session`, `view`, `action`, `error`, `resource`)",
+          "Core Web Vitals (LCP, INP, CLS)",
+          "Session Replay & Source Maps for frontend Error Tracking"
+        ]
+      }
+    },
+    {
+      "id": "CASE-104",
+      "difficulty": "easy",
+      "priority": "P3",
+      "certification": "Datadog Fundamentals",
+      "products": ["Dashboards", "Monitors", "APM", "Infrastructure"],
+      "title": "Throughput anomaly alert fired on voyager-gateway — outage or traffic surge?",
+      "reporter": "NOC Alerting Bot — PagerDuty Escalation",
+      "ticket": "The `[Voyager] voyager-gateway throughput anomaly` monitor is firing! Before we declare a Sev-1 outage, check our dashboards and monitors to verify whether error rates are spiking or if we are seeing a legitimate stepped traffic ramp (like a flash sale), and check whether Postgres connections are climbing with load.",
+      "expectedSignalWindow": "Traffic steps up every 10 minutes; immediate jump in request rate visible within 2 minutes.",
+      "flags": {
+        "traffic_peak_ramp": true
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Check RED metrics on Service Overview",
+          "body": "Open the `Voyager — Service Overview` dashboard and compare **Rate** (requests/sec), **Errors**, and **Duration** across Node, Go, and Python services."
+        },
+        {
+          "level": 2,
+          "title": "Look at the shape of the request-rate curve",
+          "body": "Instead of a drop or error spike, you'll see a clean staircase increase in throughput across all services and more concurrent RUM sessions."
+        },
+        {
+          "level": 3,
+          "title": "Verify database & infra saturation",
+          "body": "Check `Voyager — Data Layer` or Container metrics to confirm Postgres connections and CPU scale proportionally without errors."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What is actually happening to the Voyager platform?",
+          "options": [
+            { "id": "a", "label": "A stepped traffic ramp (load surge) across API and browser traffic with low error rates" },
+            { "id": "b", "label": "A complete outage of voyager-gateway returning 100% 500s" },
+            { "id": "c", "label": "A Redis cache outage causing 429 rate limits" },
+            { "id": "d", "label": "A Kafka broker crash" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Traffic is ramping up in discrete steps (simulating a sale/peak event) while error rates remain near zero."
+        },
+        {
+          "id": "q2",
+          "prompt": "Cert Concept (Monitors): What makes an Anomaly Detection monitor different from a static Threshold monitor?",
+          "options": [
+            { "id": "a", "label": "It accounts for historical trends and seasonal/time-of-day patterns, alerting when a metric deviates outside its expected band" },
+            { "id": "b", "label": "It only works on log counts and cannot monitor metrics" },
+            { "id": "c", "label": "It never requires an evaluation window" },
+            { "id": "d", "label": "It automatically restarts containers when triggered" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Anomaly monitors learn daily/weekly seasonality (like Voyager's 24h traffic curve) and alert when observed values leave the predicted gray band."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Fundamentals): What are the three Golden RED metrics shown for every service in Datadog APM?",
+          "options": [
+            { "id": "a", "label": "Rate (requests/sec), Errors, and Duration (latency)" },
+            { "id": "b", "label": "RAM, Ethernet, and Disk IOPS" },
+            { "id": "c", "label": "Retries, Evictions, and Deadlocks" },
+            { "id": "d", "label": "Replicas, Endpoints, and Deployments" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "RED stands for Rate, Errors, and Duration — the core service-level observability triad in APM."
+        }
+      ],
+      "solution": {
+        "summary": "`traffic_peak_ramp` switched both load generators off the normal diurnal curve onto a stepped peak ramp, triggering throughput anomaly detection without introducing application errors.",
+        "remediation": "Confirm capacity headroom (CPU, memory, DB connections), scale horizontally if needed, and silence/adjust the anomaly alert if the sale event is expected.",
+        "walkthrough": [
+          {
+            "place": "Voyager — Service Overview",
+            "look": "Requests per second by service showing stepped increases while error heatmaps stay cool",
+            "kind": "dashboards",
+            "query": "Voyager"
+          },
+          {
+            "place": "Monitors",
+            "look": "Throughput anomaly monitors on `voyager-gateway` and `voyager-search`",
+            "kind": "monitors",
+            "query": "throughput"
+          },
+          {
+            "place": "APM Traces",
+            "look": "Rising trace volume on `voyager-gateway`",
+            "kind": "traces",
+            "query": "service:voyager-gateway"
+          }
+        ],
+        "certObjectives": [
+          "Anomaly Detection monitors vs. Threshold monitors",
+          "RED metrics (Rate, Errors, Duration)",
+          "Correlating application throughput with infrastructure saturation"
+        ]
+      }
+    },
+    {
+      "id": "CASE-105",
+      "difficulty": "easy",
+      "priority": "P2",
+      "certification": "Data Streams & LLM Observability",
+      "products": ["Data Streams Monitoring", "Log Management", "Monitors"],
+      "title": "Bookings succeed, but confirmation emails stopped arriving",
+      "reporter": "Hannah Brooks — Customer Support Manager",
+      "ticket": "Customers are successfully booking flights and their cards are charged, and their bookings show as CONFIRMED on the website. However, nobody has received a booking confirmation email for the last several minutes. Check the async messaging pipeline to find out why emails stopped going out.",
+      "expectedSignalWindow": "Consumer lag climbs with every confirmed booking within 1–2 minutes; lag monitor alerts once sustained.",
+      "flags": {
+        "kafka_consumer_pause": "voyager-notifications-v1"
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Check the async Kafka pipeline",
+          "body": "Open **Data Streams Monitoring** (or the Kafka lag monitors) and inspect the consumer groups subscribed to booking confirmation events."
+        },
+        {
+          "level": 2,
+          "title": "Compare consumer groups",
+          "body": "Look at `voyager-notifications-v1` vs. `voyager-loyalty-v1`. One consumer group's lag is climbing monotonically while the other stays near zero."
+        },
+        {
+          "level": 3,
+          "title": "Verify in Logs",
+          "body": "Check logs for `service:voyager-notifications` — you'll see the consumer is paused and not committing offsets while upstream booking events continue to publish."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Why have confirmation emails stopped going out?",
+          "options": [
+            { "id": "a", "label": "Kafka consumer group `voyager-notifications-v1` is paused, causing growing consumer lag" },
+            { "id": "b", "label": "voyager-booking stopped writing confirmed bookings to Postgres" },
+            { "id": "c", "label": "voyager-payment is declining 100% of cards" },
+            { "id": "d", "label": "Redis ran out of memory" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Bookings confirm normally and publish to Kafka, but the `voyager-notifications-v1` consumer group is paused so messages queue up unprocessed."
+        },
+        {
+          "id": "q2",
+          "prompt": "Which Datadog product visualizes end-to-end streaming topology, Kafka consumer lag, and pathway latency across queues?",
+          "options": [
+            { "id": "a", "label": "Data Streams Monitoring (DSM)" },
+            { "id": "b", "label": "Real User Monitoring (RUM)" },
+            { "id": "c", "label": "Database Monitoring (DBM)" },
+            { "id": "d", "label": "Synthetic Browser Monitoring" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Data Streams Monitoring tracks message pathways, consumer lag, throughput, and end-to-end latency across Kafka, RabbitMQ, SQS, etc."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (DSM): What must be enabled on BOTH producers and consumers for Datadog Data Streams Monitoring to compute end-to-end pathway latency?",
+          "options": [
+            { "id": "a", "label": "`DD_DATA_STREAMS_ENABLED=true` so pathway context is injected into and extracted from message headers" },
+            { "id": "b", "label": "PostgreSQL `pg_stat_statements`" },
+            { "id": "c", "label": "Browser Session Replay sampling at 100%" },
+            { "id": "d", "label": "Caddy ACME TLS certificates" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "DSM requires `DD_DATA_STREAMS_ENABLED=true` on both producing and consuming services to propagate checkpoint headers through Kafka."
+        }
+      ],
+      "solution": {
+        "summary": "Kafka consumer group `voyager-notifications-v1` was paused (`kafka_consumer_pause`), causing consumer lag to grow with every confirmed booking while booking and payment services remained healthy.",
+        "remediation": "Unpause/restart the `voyager-notifications-v1` consumer workers and verify consumer lag drains back to zero in Data Streams Monitoring.",
+        "walkthrough": [
+          {
+            "place": "Data Streams Monitoring",
+            "look": "Growing lag on consumer group `voyager-notifications-v1`",
+            "kind": "dsm"
+          },
+          {
+            "place": "Monitors",
+            "look": "`[Voyager] Notification consumer lag` monitor",
+            "kind": "monitors",
+            "query": "lag"
+          },
+          {
+            "place": "Log Explorer",
+            "look": "Logs for `service:voyager-notifications`",
+            "kind": "logs",
+            "query": "service:voyager-notifications"
+          }
+        ],
+        "certObjectives": [
+          "Data Streams Monitoring topology & consumer lag",
+          "Context propagation across asynchronous queues (`DD_DATA_STREAMS_ENABLED`)",
+          "Isolating async worker stalls from synchronous request health"
+        ]
+      }
+    },
+    {
+      "id": "CASE-106",
+      "difficulty": "easy",
+      "priority": "P2",
+      "certification": "Data Streams & LLM Observability",
+      "products": ["LLM Observability", "APM", "Log Management"],
+      "title": "AI Support chat is sluggish (5s+) and failing 1 in 4 messages",
+      "reporter": "Devon Park — AI Experience Lead",
+      "ticket": "Customers using our AI travel support chat are waiting over 5 seconds for replies and roughly a quarter of chat requests are returning errors. Is the bottleneck inside `voyager-ai-support` Python code, its calls to `voyager-booking`, or the upstream LLM provider?",
+      "expectedSignalWindow": "Visible within 2–3 minutes (the API loadgen exercises AI support on ~3% of journeys; you can also send a chat message on the storefront).",
+      "flags": {
+        "llm_latency_ms": 5000,
+        "llm_error_rate": 0.25
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Inspect voyager-ai-support in APM or LLM Observability",
+          "body": "Open APM Traces filtered to `service:voyager-ai-support` or open **LLM Observability** traces."
+        },
+        {
+          "level": 2,
+          "title": "Look at child spans inside the AI support trace",
+          "body": "Compare the duration and status of calls to `voyager-booking` / `voyager-loyalty` versus the LLM completion call to `mock-llm`."
+        },
+        {
+          "level": 3,
+          "title": "Check the Voyager — AI Support dashboard",
+          "body": "The `mock-llm` completion spans take ~5000ms and return HTTP 500 on ~25% of requests."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Where are the 5-second delays and 25% errors coming from?",
+          "options": [
+            { "id": "a", "label": "The upstream LLM provider (`mock-llm`) returning slow completions and HTTP 500s" },
+            { "id": "b", "label": "voyager-booking tool calls timing out on Postgres" },
+            { "id": "c", "label": "voyager-gateway rejecting WebSocket connections" },
+            { "id": "d", "label": "Frontend JavaScript blocking the main thread" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Traces show the latency and 500 errors occur specifically on the LLM inference call (`mock-llm`), not on internal booking/loyalty tool calls."
+        },
+        {
+          "id": "q2",
+          "prompt": "In Datadog LLM Observability, what does a trace break an AI agent request into?",
+          "options": [
+            { "id": "a", "label": "Structured spans for workflows, agents, LLM calls (prompts/completions/tokens), and tool executions" },
+            { "id": "b", "label": "Only container CPU utilization" },
+            { "id": "c", "label": "Only HTTP status codes without prompt/token metadata" },
+            { "id": "d", "label": "Postgres index scan counts" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "LLM Observability traces capture LLM spans, tool spans, token usage, latency, and input/output quality evaluations."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (APM): Why is isolating third-party LLM latency from internal tool latency critical for SLOs?",
+          "options": [
+            { "id": "a", "label": "It tells teams whether to optimize internal code/DB queries vs. implement retries, fallbacks, or vendor escalation" },
+            { "id": "b", "label": "Because Datadog cannot monitor Python services otherwise" },
+            { "id": "c", "label": "Because HTTP 500s are not counted in error rates" },
+            { "id": "d", "label": "Because LLM spans do not have timestamps" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Pinpointing whether latency lives in an external model provider or internal tool call drives the right mitigation (fallback model/timeout vs. DB optimization)."
+        }
+      ],
+      "solution": {
+        "summary": "`mock-llm` had 5000ms added latency (`llm_latency_ms`) and a 25% 500 error rate (`llm_error_rate`), directly degrading `voyager-ai-support` responses.",
+        "remediation": "Configure circuit breakers / fallback LLM providers, set bounded request timeouts, and monitor LLM latency and error rate in LLM Observability.",
+        "walkthrough": [
+          {
+            "place": "LLM Observability",
+            "look": "Slow and errored LLM spans in `voyager-ai-support`",
+            "kind": "llm"
+          },
+          {
+            "place": "APM Traces",
+            "look": "`service:voyager-ai-support` traces showing 5s+ `mock-llm` spans and 500 errors",
+            "kind": "traces",
+            "query": "service:voyager-ai-support"
+          },
+          {
+            "place": "Voyager — AI Support",
+            "look": "Request latency and error rate widgets",
+            "kind": "dashboards",
+            "query": "Voyager"
+          }
+        ],
+        "certObjectives": [
+          "LLM Observability trace structure (LLM spans vs. tool spans)",
+          "Diagnosing upstream inference latency and error rates",
+          "Correlating APM and LLM Observability signals"
+        ]
+      }
+    },
+    {
+      "id": "CASE-201",
+      "difficulty": "medium",
+      "priority": "P1",
+      "certification": "APM & Distributed Tracing",
+      "products": ["APM", "Service Map", "Error Tracking", "Monitors"],
+      "title": "Multiple error-rate monitors firing at once (Gateway, Search, Pricing)",
+      "reporter": "Elena Rostova — Incident Commander",
+      "ticket": "We're getting paged by THREE different error-rate monitors right now — `voyager-gateway`, `voyager-search`, and `voyager-pricing` are all turning red! Teams are pointing fingers in Slack. Use distributed tracing and Service Map to prove which single service is the root cause and why the others are failing.",
+      "expectedSignalWindow": "Error traces appear within 1 minute; cascading monitors alert within ~5 minutes.",
+      "flags": {
+        "service_error_rate": {
+          "voyager-pricing": 0.35
+        }
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Open Service Map or an error trace from the gateway",
+          "body": "Look at an errored trace in `service:voyager-gateway status:error` and follow the red spans all the way to the leaf (bottom) of the flame graph."
+        },
+        {
+          "level": 2,
+          "title": "Distinguish upstream DependencyErrors from the leaf fault",
+          "body": "Notice that `voyager-gateway` and `voyager-search` fail with `DependencyError` while calling `voyager-pricing`."
+        },
+        {
+          "level": 3,
+          "title": "Verify on Service Overview RED heatmaps",
+          "body": "In `voyager-pricing`, the leaf span fails with `chaos.injected_failure` on ~35% of calls, propagating upward to every caller (search and checkout init)."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Which single service is the true root cause of all three firing monitors?",
+          "options": [
+            { "id": "a", "label": "voyager-pricing (failing 35% of calls and propagating DependencyError upstream)" },
+            { "id": "b", "label": "voyager-gateway (dropping traffic at the ingress)" },
+            { "id": "c", "label": "voyager-search (corrupting pricing payloads)" },
+            { "id": "d", "label": "mock-gds (returning invalid flight fares)" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Both `voyager-search` and `voyager-gateway` call `voyager-pricing`. The leaf error span is inside `voyager-pricing`."
+        },
+        {
+          "id": "q2",
+          "prompt": "In APM Trace Explorer, how do you quickly find the deepest failing service in a multi-hop error trace?",
+          "options": [
+            { "id": "a", "label": "Inspect the flame graph bottom-most red span and check the Errors tab / root-cause error span in the trace drawer" },
+            { "id": "b", "label": "Sort hosts alphabetically in Infrastructure List" },
+            { "id": "c", "label": "Check browser Core Web Vitals" },
+            { "id": "d", "label": "Count total log lines per host" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "In distributed traces, errors bubble upward from callee to caller; the bottom-most red span reveals where the failure originated."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (APM): What is required for a single trace to stay connected across Node (`voyager-gateway`) -> Go (`voyager-search`) -> Go (`voyager-pricing`)?",
+          "options": [
+            { "id": "a", "label": "Consistent distributed trace context propagation headers (e.g., `DD_TRACE_PROPAGATION_STYLE=datadog,tracecontext`) across all services" },
+            { "id": "b", "label": "All services must be written in the same programming language" },
+            { "id": "c", "label": "All services must share one Postgres database" },
+            { "id": "d", "label": "Session Replay must be enabled in the browser" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Polyglot microservices stay linked in one distributed trace through HTTP header context propagation (Datadog and/or W3C `tracecontext`)."
+        }
+      ],
+      "solution": {
+        "summary": "`voyager-pricing` failed 35% of calls (`service_error_rate`), causing upstream `DependencyError` cascades in `voyager-search` and `voyager-gateway`.",
+        "remediation": "Focus incident response on `voyager-pricing` rather than chasing upstream symptoms; consider composite monitors or dependency-aware alerting to reduce alert storms.",
+        "walkthrough": [
+          {
+            "place": "APM Traces (Pricing)",
+            "look": "Leaf error spans on `voyager-pricing`",
+            "kind": "traces",
+            "query": "service:voyager-pricing status:error"
+          },
+          {
+            "place": "APM Traces (Search)",
+            "look": "Upstream `DependencyError` in `voyager-search` caused by pricing",
+            "kind": "traces",
+            "query": "service:voyager-search status:error"
+          },
+          {
+            "place": "Service Map",
+            "look": "Red edges pointing into `voyager-pricing`",
+            "kind": "apm",
+            "query": "voyager-pricing"
+          }
+        ],
+        "certObjectives": [
+          "Root-cause analysis in multi-hop distributed traces",
+          "Trace context propagation (`datadog`, `tracecontext`) across polyglot services",
+          "Service Map error propagation visualization"
+        ]
+      }
+    },
+    {
+      "id": "CASE-202",
+      "difficulty": "medium",
+      "priority": "P1",
+      "certification": "Log Management",
+      "products": ["Log Management", "Error Tracking", "Dashboards", "Monitors"],
+      "title": "Checkout revenue plunged & bookings stuck in PENDING_PAYMENT",
+      "reporter": "Marcus Vance — VP of Payments",
+      "ticket": "Our checkout conversion just fell off a cliff and lots of bookings are hanging in `PENDING_PAYMENT`. Finance needs to know: are these technical payment gateway failures (500s), card declines (business outcomes), or slow webhook confirmations — and if declines are spiking, what is the #1 decline reason code?",
+      "expectedSignalWindow": "Payment errors, slow webhooks, and declines appear within 1–2 minutes; monitors alert in ~5 minutes.",
+      "flags": {
+        "payment_latency_ms": 2500,
+        "payment_error_rate": 0.25,
+        "payment_decline_rate": 0.3,
+        "payment_decline_mix": "insufficient_funds",
+        "payment_webhook_delay_ms": 12000
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Open Log Explorer for voyager-payment",
+          "body": "Search `service:voyager-payment status:(error OR warn)` and also check the `Voyager — Checkout Deep Dive` dashboard."
+        },
+        {
+          "level": 2,
+          "title": "Separate 500 provider faults from business declines",
+          "body": "In `Voyager — Checkout Deep Dive`, look at `Authorised vs declined vs errored per minute` and `Decline codes`. Notice that BOTH provider 500 errors AND card declines are elevated."
+        },
+        {
+          "level": 3,
+          "title": "Check webhook delay and dominant decline code",
+          "body": "The dominant decline code is `insufficient_funds` (~30% decline rate), provider 500s are ~25%, authorization latency is +2.5s, and async webhooks are delayed by 12s (keeping bookings in `PENDING_PAYMENT`)."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What is the dominant business decline code AND why are bookings staying in `PENDING_PAYMENT` longer?",
+          "options": [
+            { "id": "a", "label": "`insufficient_funds` is the top decline code, and 12s payment webhook delays keep bookings in `PENDING_PAYMENT`" },
+            { "id": "b", "label": "`expired_card` is the top decline code, and Kafka is paused" },
+            { "id": "c", "label": "`fraud_suspected` is the top decline code, and Postgres dropped an index" },
+            { "id": "d", "label": "There are no declines — only 100% HTTP 500s" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Log Explorer and Checkout Deep Dive show `insufficient_funds` dominating declines, alongside 25% provider 500s and a 12-second webhook delay."
+        },
+        {
+          "id": "q2",
+          "prompt": "Why does Voyager log card declines as `warn` (business outcome) rather than `error` (technical fault)?",
+          "options": [
+            { "id": "a", "label": "So Error Tracking and technical SLOs don't page engineers for expected customer card declines, while business dashboards still track decline spikes" },
+            { "id": "b", "label": "Because Datadog Log Explorer cannot search `warn` logs" },
+            { "id": "c", "label": "Because `warn` logs are free and never billed" },
+            { "id": "d", "label": "Because Python cannot log exceptions at `error` level" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Separating technical faults (`error`) from business outcomes (`warn` + custom metrics/facets) keeps SRE alerting high-signal while preserving business observability."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Log Management): How do you convert structured log attributes (like `decline_code`) into long-term time-series metrics without paying to retain every raw log for 15 months?",
+          "options": [
+            { "id": "a", "label": "Use Log-Based Metrics (Generate Metrics from Logs)" },
+            { "id": "b", "label": "Increase Docker container memory limits" },
+            { "id": "c", "label": "Disable Log Pipelines" },
+            { "id": "d", "label": "Use Synthetic API Tests" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Log-Based Metrics let you summarize log counts/distributions (grouped by facets like `decline_code`) as standard 15-month custom metrics even when logs are excluded from indexing."
+        }
+      ],
+      "solution": {
+        "summary": "A payment provider brownout combined 2.5s latency, 25% HTTP 500 errors, 30% card declines dominated by `insufficient_funds`, and 12s webhook delays stalling `PENDING_PAYMENT` transitions.",
+        "remediation": "Fail over to a secondary PSP for 500s/latency, communicate clearly to users during delayed webhooks, and review fraud/decline rules with the payment provider.",
+        "walkthrough": [
+          {
+            "place": "Log Explorer",
+            "look": "Filter `service:voyager-payment status:(error OR warn)` and group by decline code",
+            "kind": "logs",
+            "query": "service:voyager-payment status:(error OR warn)"
+          },
+          {
+            "place": "Voyager — Checkout Deep Dive",
+            "look": "Authorised vs declined vs errored, plus Decline codes breakdown",
+            "kind": "dashboards",
+            "query": "Voyager"
+          },
+          {
+            "place": "Monitors",
+            "look": "Payment error-rate and decline spike monitors",
+            "kind": "monitors",
+            "query": "payment"
+          }
+        ],
+        "certObjectives": [
+          "Log Explorer grouping and facet analytics",
+          "Log-Based Metrics vs. Indexed Logs",
+          "Distinguishing technical errors from business outcomes in Monitors & Dashboards"
+        ]
+      }
+    },
+    {
+      "id": "CASE-203",
+      "difficulty": "medium",
+      "priority": "P2",
+      "certification": "Database Monitoring",
+      "products": ["Database Monitoring", "APM"],
+      "title": "Power users report 'My Bookings' page timing out while Search stays fast",
+      "reporter": "Aisha Patel — Account Experience Team",
+      "ticket": "Our frequent travelers (power users with hundreds of past bookings) say their Account / 'My Bookings' page suddenly takes forever or times out. Flight search and checkout look normal. Use APM and Database Monitoring (DBM) to find out what changed in Postgres and `voyager-booking`.",
+      "expectedSignalWindow": "Visible within 2 minutes as API loadgen hits `GET /bookings/mine` (about 5% of journeys; or open Account while signed in).",
+      "flags": {
+        "db_drop_index": true,
+        "db_n_plus_one": true
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Check APM Traces for GET /bookings/mine",
+          "body": "Filter APM Traces to `service:voyager-booking resource_name:*mine*` and inspect a slow trace's database spans."
+        },
+        {
+          "level": 2,
+          "title": "Look at both query count AND query plan",
+          "body": "In the trace flame graph, notice the repeating staircase of SQL queries (N+1 pattern). Then open **Database Monitoring** or `Voyager — Data Layer`."
+        },
+        {
+          "level": 3,
+          "title": "Inspect the Postgres Explain Plan in DBM",
+          "body": "DBM shows `voyager.bookings` switched from an Index Scan to a full **Sequential Scan** across 400k rows because `idx_bookings_user_id_created_at` was dropped!"
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What two database pathologies are making `GET /bookings/mine` slow?",
+          "options": [
+            { "id": "a", "label": "Missing index (`idx_bookings_user_id_created_at`) forcing Sequential Scans + an N+1 query loop in `voyager-booking`" },
+            { "id": "b", "label": "Advisory lock contention on `inventory_holds`" },
+            { "id": "c", "label": "Redis eviction storm" },
+            { "id": "d", "label": "Kafka consumer pause" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Both `db_drop_index` (causing Seq Scans on 400k rows) and `db_n_plus_one` (looping per booking instead of joining) are active."
+        },
+        {
+          "id": "q2",
+          "prompt": "In Datadog Database Monitoring (DBM), which view reveals that Postgres switched from an Index Scan to a Sequential Scan?",
+          "options": [
+            { "id": "a", "label": "Query Samples / Explain Plans for the normalized query" },
+            { "id": "b", "label": "RUM Session Replay" },
+            { "id": "c", "label": "Synthetic SSL certificate checks" },
+            { "id": "d", "label": "Log Archiving rules" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "DBM collects normalized query metrics (`pg_stat_statements`) and sampled Execution/Explain Plans showing Seq Scan vs. Index Scan costs."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (DBM): Which PostgreSQL extension must be loaded in `shared_preload_libraries` for Datadog DBM to collect query performance metrics?",
+          "options": [
+            { "id": "a", "label": "`pg_stat_statements`" },
+            { "id": "b", "label": "`postgis`" },
+            { "id": "c", "label": "`pgcrypto`" },
+            { "id": "d", "label": "`uuid-ossp`" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Datadog DBM relies on `pg_stat_statements` (and a `datadog` role with `pg_monitor`) to collect normalized query execution metrics."
+        }
+      ],
+      "solution": {
+        "summary": "`idx_bookings_user_id_created_at` was dropped (`db_drop_index`), flipping Postgres from Index Scan to Sequential Scan over 400k rows, compounded by an N+1 query loop (`db_n_plus_one`) in `voyager-booking`.",
+        "remediation": "Recreate `idx_bookings_user_id_created_at` concurrently in Postgres and replace the per-row query loop with a single JOIN / eager-loaded query.",
+        "walkthrough": [
+          {
+            "place": "APM Traces",
+            "look": "Slow `GET /bookings/mine` traces showing N+1 Postgres spans",
+            "kind": "traces",
+            "query": "service:voyager-booking resource_name:*mine*"
+          },
+          {
+            "place": "Database Monitoring",
+            "look": "Explain Plan showing `Seq Scan` on `voyager.bookings`",
+            "kind": "dbm"
+          },
+          {
+            "place": "Voyager — Data Layer",
+            "look": "Sequential scans vs. index scans and slowest normalized queries",
+            "kind": "dashboards",
+            "query": "Voyager"
+          }
+        ],
+        "certObjectives": [
+          "Database Monitoring Query Metrics & Explain Plans",
+          "Correlating APM DB spans with DBM normalized queries",
+          "Identifying N+1 queries and Sequential Scans in Postgres"
+        ]
+      }
+    },
+    {
+      "id": "CASE-204",
+      "difficulty": "medium",
+      "priority": "P2",
+      "certification": "APM & Distributed Tracing",
+      "products": ["APM", "Dashboards", "Monitors"],
+      "title": "p50 latency looks normal, yet users complain of 2-second freezes",
+      "reporter": "Tariq Al-Mansoor — SRE",
+      "ticket": "Several customers complained about slow flight searches, but when the on-call engineer checked average and median (p50) latency for `voyager-search`, it looked completely fine! Look closer at tail latency (p95/p99) and individual traces to figure out why averages hid the problem and which GDS provider is failing.",
+      "expectedSignalWindow": "Search p99 diverges sharply from p50 within 1–2 minutes.",
+      "flags": {
+        "gds_latency_ms": 2000,
+        "gds_latency_mode": "p99_tail",
+        "gds_error_rate": 0.08,
+        "gds_provider_down": "SABR"
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Compare p50 vs. p99 in APM",
+          "body": "Open the `voyager-search` APM service page or `Voyager — Service Overview` and compare median (p50) against p95/p99 latency."
+        },
+        {
+          "level": 2,
+          "title": "Filter for tail traces only",
+          "body": "In APM Trace Explorer, query `service:voyager-search @duration:>1.5s` so you only inspect the slow tail instead of the healthy majority."
+        },
+        {
+          "level": 3,
+          "title": "Identify the failing provider",
+          "body": "Tail traces show 2000ms spikes in `mock-gds`, an 8% 503 error rate, and provider `SABR` timing out completely."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Why did p50 (median) latency look normal while users still saw slow searches, and which provider is down?",
+          "options": [
+            { "id": "a", "label": "Latency is injected in the p99 tail of `mock-gds` calls, and provider `SABR` is down" },
+            { "id": "b", "label": "Only `voyager-booking` is slow; search is unaffected" },
+            { "id": "c", "label": "Provider `AMDS` is down and p50 is 5 seconds" },
+            { "id": "d", "label": "Datadog Agent stopped sending p50 metrics" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Tail latency affects only a small percentile of requests (p99), leaving p50 untouched while still hurting many real users; `SABR` is timing out."
+        },
+        {
+          "id": "q2",
+          "prompt": "Cert Concept (Metrics & APM): Which Datadog metric type allows accurate global percentile aggregation (p95, p99) across multiple hosts/containers?",
+          "options": [
+            { "id": "a", "label": "Distribution metric (DDSketch)" },
+            { "id": "b", "label": "Gauge metric" },
+            { "id": "c", "label": "Count metric" },
+            { "id": "d", "label": "Rate metric" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Distribution metrics use DDSketch to compute mathematically accurate global percentiles (p50, p95, p99) across any tag aggregation, unlike agent-side Histograms."
+        },
+        {
+          "id": "q3",
+          "prompt": "Which APM Trace Explorer filter isolates only the slow tail requests for `voyager-search`?",
+          "options": [
+            { "id": "a", "label": "`service:voyager-search @duration:>1.5s`" },
+            { "id": "b", "label": "`host:voyager-search status:ok`" },
+            { "id": "c", "label": "`source:nginx http.method:GET`" },
+            { "id": "d", "label": "`env:prod @type:session`" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Using `@duration:>1.5s` filters directly on span duration to isolate tail-latency traces."
+        }
+      ],
+      "solution": {
+        "summary": "`mock-gds` injected 2000ms latency in `p99_tail` mode plus 8% 503 errors, and provider `SABR` was down — leaving p50 healthy while degrading p99 and causing partial results.",
+        "remediation": "Alert on p95/p99 Distribution metrics rather than averages, add hedged requests or stricter per-provider timeouts, and circuit-break `SABR`.",
+        "walkthrough": [
+          {
+            "place": "APM Traces (Slow Tail)",
+            "look": "Tail traces >1.5s showing `mock-gds` spikes and `SABR` timeouts",
+            "kind": "traces",
+            "query": "service:voyager-search @duration:>1.5s"
+          },
+          {
+            "place": "Voyager — Service Overview",
+            "look": "GDS provider latency p95 by provider & partial results",
+            "kind": "dashboards",
+            "query": "Voyager"
+          }
+        ],
+        "certObjectives": [
+          "Distribution metrics (DDSketch) vs. Histograms and averages",
+          "Diagnosing tail latency (p95/p99) vs. p50",
+          "APM Trace Explorer duration queries"
+        ]
+      }
+    },
+    {
+      "id": "CASE-205",
+      "difficulty": "medium",
+      "priority": "P2",
+      "certification": "APM & Distributed Tracing",
+      "products": ["Continuous Profiler", "APM", "Deployment Tracking"],
+      "title": "Pricing p95 latency spiked right after version v2-bad rolled out",
+      "reporter": "Liam O'Connor — Go Platform Engineer",
+      "ticket": "Right after we pushed a new pricing release (`v2-bad`), `voyager-pricing` p95 latency jumped and CPU climbed, even though there are no database or external calls inside pricing! Use APM and Continuous Profiler to find what hot code path is burning CPU.",
+      "expectedSignalWindow": "Pricing p95 and `fare rules evaluated` metric jump within 1–2 minutes; CPU profile updates every ~1 minute.",
+      "flags": {
+        "version_override": "v2-bad",
+        "pricing_hot_path": true
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Check voyager-pricing in APM and Service Overview",
+          "body": "Look at `voyager-pricing` traces and the `Fare rules evaluated per pricing call` widget on `Voyager — Service Overview`."
+        },
+        {
+          "level": 2,
+          "title": "Open Continuous Profiler for voyager-pricing",
+          "body": "Open **Continuous Profiler** filtered to `service:voyager-pricing` and inspect the CPU Time flame graph."
+        },
+        {
+          "level": 3,
+          "title": "Find the expensive Go function in the flame graph",
+          "body": "The hot path bypasses the fare-rule index and compiles regular expressions inside the evaluation loop (`regexp.Compile` / fare rule loop), burning CPU on every pricing call."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What is causing the latency and CPU regression in `voyager-pricing`?",
+          "options": [
+            { "id": "a", "label": "A CPU-bound hot path bypassing the fare-rule index and compiling regexes inside a loop" },
+            { "id": "b", "label": "Slow PostgreSQL queries inside `voyager-pricing`" },
+            { "id": "c", "label": "Kafka consumer lag" },
+            { "id": "d", "label": "Network packet loss to `mock-payments`" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Continuous Profiler and the rules-evaluated metric reveal a CPU hot path evaluating every fare rule with in-loop regex compilation."
+        },
+        {
+          "id": "q2",
+          "prompt": "Which Datadog feature links a slow APM span directly to the exact CPU/wall-time flame graph frames executed during that request?",
+          "options": [
+            { "id": "a", "label": "Code Hotspots (Continuous Profiler + APM correlation)" },
+            { "id": "b", "label": "Log Rehydration" },
+            { "id": "c", "label": "RUM Session Replay" },
+            { "id": "d", "label": "Synthetic Multistep API Tests" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Code Hotspots correlates Continuous Profiler data with APM spans to show line-level CPU and wait time inside a single slow trace."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Profiler & Deployment Tracking): Which Unified Service Tagging tag enables Datadog Deployment Tracking to compare latency/error rates between releases?",
+          "options": [
+            { "id": "a", "label": "`version` (set via `DD_VERSION`)" },
+            { "id": "b", "label": "`availability-zone`" },
+            { "id": "c", "label": "`container_id`" },
+            { "id": "d", "label": "`http.useragent`" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Tagging telemetry with `version` (`DD_VERSION`) lets Datadog automatically detect new versions, show deployment markers, and compare release regressions."
+        }
+      ],
+      "solution": {
+        "summary": "`pricing_hot_path` bypassed the fare-rule index and compiled regexes inside the inner evaluation loop on every pricing call, spiking CPU and p95 latency.",
+        "remediation": "Roll back the `v2-bad` deploy, restore the fare-rule index lookup, and pre-compile regular expressions at startup.",
+        "walkthrough": [
+          {
+            "place": "Continuous Profiler",
+            "look": "CPU flame graph for `service:voyager-pricing` showing regex compilation inside the fare-rule loop",
+            "kind": "profiler",
+            "query": "service:voyager-pricing"
+          },
+          {
+            "place": "APM Traces",
+            "look": "Slower `voyager-pricing` spans and Code Hotspots tab",
+            "kind": "traces",
+            "query": "service:voyager-pricing"
+          },
+          {
+            "place": "Voyager — Service Overview",
+            "look": "Fare rules evaluated per pricing call — p95 by `hot_path`",
+            "kind": "dashboards",
+            "query": "Voyager"
+          }
+        ],
+        "certObjectives": [
+          "Continuous Profiler CPU flame graphs",
+          "Code Hotspots (correlating APM spans with Profiler)",
+          "Deployment Tracking with `DD_VERSION` and Unified Service Tagging"
+        ]
+      }
+    },
+    {
+      "id": "CASE-206",
+      "difficulty": "medium",
+      "priority": "P2",
+      "certification": "Digital Experience (RUM & Synthetics)",
+      "products": ["RUM", "Session Replay", "Dashboards"],
+      "title": "Storefront bounce rate spiked — all three Core Web Vitals turned red",
+      "reporter": "Sofia Lindqvist — Growth & SEO Lead",
+      "ticket": "After our latest marketing hero update, users say the site feels sluggish to load, freezes when clicking filters, and jumps around. Backend API latency hasn't budged. Use Datadog RUM to diagnose LCP, INP, and CLS and identify what is hurting each vital.",
+      "expectedSignalWindow": "Browser loadgen sessions starting after activation show degraded LCP, INP, and CLS within 2 minutes.",
+      "flags": {
+        "frontend_heavy_assets": true,
+        "frontend_blocking_js": true,
+        "frontend_layout_shift": true
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Open Voyager — Frontend Experience",
+          "body": "Check the **LCP**, **INP**, and **CLS** p75 widgets on `Voyager — Frontend Experience` (or the RUM Performance Summary)."
+        },
+        {
+          "level": 2,
+          "title": "Inspect RUM Resources & Long Tasks",
+          "body": "Open a slow RUM view and look at the Waterfall tab: check image/resource sizes (hurting LCP) and Long Animation Frames / Long Tasks (hurting INP)."
+        },
+        {
+          "level": 3,
+          "title": "Correlate all three vitals",
+          "body": "Unoptimized eager-loaded heavy images hurt **LCP**, a synchronous 400ms main-thread JS task hurts **INP**, and a late-injected banner hurts **CLS**."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Which mapping correctly matches each Core Web Vital to its root cause in this incident?",
+          "options": [
+            { "id": "a", "label": "LCP = heavy un-lazy-loaded images; INP = 400ms blocking main-thread JS; CLS = delayed banner without reserved space" },
+            { "id": "b", "label": "LCP = Postgres slow query; INP = Kafka lag; CLS = Redis miss" },
+            { "id": "c", "label": "LCP = 500 error; INP = 404 image; CLS = TLS handshake" },
+            { "id": "d", "label": "LCP = blocking JS; INP = layout shift; CLS = heavy images" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "LCP tracks loading (heavy images), INP tracks responsiveness (synchronous main-thread blocking JS), and CLS tracks visual stability (delayed unreserved banner)."
+        },
+        {
+          "id": "q2",
+          "prompt": "In Datadog RUM, what event type tracks JavaScript execution blocking the browser main thread for >50ms?",
+          "options": [
+            { "id": "a", "label": "Long Task (or Long Animation Frame)" },
+            { "id": "b", "label": "Synthetic Check" },
+            { "id": "c", "label": "Container OOM" },
+            { "id": "d", "label": "Log Pattern" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "RUM automatically captures Long Tasks (>50ms on the main thread) so you can pinpoint what blocks user interactions and degrades INP."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (DEM): How do RUM and Synthetic Monitoring complement each other?",
+          "options": [
+            { "id": "a", "label": "RUM measures actual user sessions in the wild; Synthetics run proactive, predictable checks from global locations even with zero real traffic" },
+            { "id": "b", "label": "Synthetics replace the need for APM tracing" },
+            { "id": "c", "label": "RUM only works in staging and Synthetics only work in production" },
+            { "id": "d", "label": "They are identical products with different names" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Synthetics give proactive, consistent baseline alerting from global locations; RUM gives real-world visibility across real devices, networks, and user journeys."
+        }
+      ],
+      "solution": {
+        "summary": "All three Core Web Vitals regressed simultaneously: `frontend_heavy_assets` degraded LCP, `frontend_blocking_js` added a 400ms synchronous main-thread task degrading INP, and `frontend_layout_shift` injected an unreserved banner degrading CLS.",
+        "remediation": "Re-enable lazy loading and responsive image sizing (LCP), move heavy computation off the main thread / chunk work (INP), and reserve fixed height for banners (CLS).",
+        "walkthrough": [
+          {
+            "place": "Voyager — Frontend Experience",
+            "look": "LCP, INP, and CLS p75 widgets turning red",
+            "kind": "dashboards",
+            "query": "Voyager"
+          },
+          {
+            "place": "RUM Sessions",
+            "look": "View waterfalls showing heavy image resources and Long Tasks",
+            "kind": "rum",
+            "query": "@type:view"
+          }
+        ],
+        "certObjectives": [
+          "Core Web Vitals (LCP, INP, CLS) thresholds & diagnosis",
+          "RUM Resource Waterfalls & Long Tasks",
+          "RUM vs. Synthetic Monitoring use cases"
+        ]
+      }
+    },
+    {
+      "id": "CASE-301",
+      "difficulty": "hard",
+      "priority": "P1",
+      "certification": "APM & Distributed Tracing",
+      "products": ["APM", "Infrastructure", "Monitors", "Incident Management"],
+      "title": "Platform-wide cascade: 429s, 503s, and checkout failures under 2x load",
+      "reporter": "Elena Rostova — Incident Commander",
+      "ticket": "Sev-1! Under 2x traffic, search is throwing 429 Too Many Requests and 503 errors, latency is climbing, and downstream checkout holds are failing. Don't stop at the first error — trace the ENTIRE causal chain from the caching layer all the way to the third-party GDS providers.",
+      "expectedSignalWindow": "API load doubles immediately; search 429/503 errors appear within 1–2 minutes, followed by monitor alerts.",
+      "loadMultiplier": 2,
+      "flags": {
+        "redis_disabled": true,
+        "cache_ttl_seconds": 1,
+        "gds_rate_limit_aggressive": true,
+        "gds_latency_ms": 800,
+        "gds_error_rate": 0.1
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Look at why mock-gds traffic multiplied",
+          "body": "Open `Voyager — Data Layer` or `Voyager — Service Overview` and check Redis cache hit ratio alongside `mock-gds` request rate."
+        },
+        {
+          "level": 2,
+          "title": "Inspect search error traces in APM",
+          "body": "Filter APM Traces with `service:voyager-search status:error`. Look at the HTTP status codes returned by `mock-gds` (429 rate limits and 503s) and notice Redis spans are missing/bypassed."
+        },
+        {
+          "level": 3,
+          "title": "Connect the cascade",
+          "body": "Redis caching is disabled (`redis_disabled`) with TTL=1s -> every search misses cache and fans out to 4 GDS providers -> `mock-gds` hits its aggressive rate limit (429) + 800ms latency + 10% 503s -> search fails and checkout collapses."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What triggered the 20x fan-out that caused `mock-gds` to rate-limit Voyager with HTTP 429s?",
+          "options": [
+            { "id": "a", "label": "Redis caching was bypassed/disabled (0% hit ratio), sending every search directly to all GDS providers under 2x load" },
+            { "id": "b", "label": "Postgres dropped the bookings index" },
+            { "id": "c", "label": "The AI support bot started calling GDS" },
+            { "id": "d", "label": "Kafka consumer lag on notifications" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Disabling Redis turned a ~90%+ cache hit ratio into 100% cache misses, multiplying GDS fan-out until providers enforced 429 rate limits."
+        },
+        {
+          "id": "q2",
+          "prompt": "Which combination of Datadog views best proves this multi-layer cascade during a Sev-1 postmortem?",
+          "options": [
+            { "id": "a", "label": "Redis integration metrics (hit ratio drop) + APM Traces (429/503 GDS spans) + Datadog Incident Management Timeline / Notebook" },
+            { "id": "b", "label": "Only RUM Core Web Vitals" },
+            { "id": "c", "label": "Only Postgres Explain Plans" },
+            { "id": "d", "label": "Only Continuous Profiler memory flame graphs" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Correlating infrastructure/cache metrics with APM distributed traces and capturing them in a Datadog Incident Timeline/Notebook gives the full causal chain."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Incident Management & Monitors): What is a Composite Monitor best used for during a cascading failure?",
+          "options": [
+            { "id": "a", "label": "Combining multiple individual monitors with boolean logic (`&&`, `||`, `!`) to alert on complex multi-signal degradation and reduce alert noise" },
+            { "id": "b", "label": "Collecting custom StatsD metrics from Go apps" },
+            { "id": "c", "label": "Uploading JavaScript source maps" },
+            { "id": "d", "label": "Re-indexing archived logs from S3" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Composite Monitors combine sub-monitors with boolean expressions so you page on meaningful service degradation rather than 10 noisy individual alerts."
+        }
+      ],
+      "solution": {
+        "summary": "A classic cache-stampede cascade: `redis_disabled` + `cache_ttl_seconds=1` drove massive GDS fan-out under 2x traffic, hitting `gds_rate_limit_aggressive` (HTTP 429s) alongside 800ms latency and 10% 503s.",
+        "remediation": "Restore Redis caching with sensible TTL + request coalescing (singleflight) to prevent stampedes, and implement backoff/jitter for 429 responses.",
+        "walkthrough": [
+          {
+            "place": "APM Traces",
+            "look": "Search error traces with 429 rate-limited and 503 `mock-gds` spans",
+            "kind": "traces",
+            "query": "service:voyager-search status:error"
+          },
+          {
+            "place": "Voyager — Data Layer",
+            "look": "Redis cache hit ratio collapsing",
+            "kind": "dashboards",
+            "query": "Voyager"
+          },
+          {
+            "place": "Monitors",
+            "look": "Search error rate and Redis monitors",
+            "kind": "monitors",
+            "query": "search"
+          }
+        ],
+        "certObjectives": [
+          "Correlating Infrastructure/Cache metrics with APM traces",
+          "Composite Monitors & alert noise reduction",
+          "Datadog Incident Management & Postmortem Notebooks"
+        ]
+      }
+    },
+    {
+      "id": "CASE-302",
+      "difficulty": "hard",
+      "priority": "P1",
+      "certification": "Database Monitoring",
+      "products": ["Database Monitoring", "Continuous Profiler", "APM"],
+      "title": "Seat holds freezing and timing out under heavy checkout traffic",
+      "reporter": "Rajesh Kulkarni — Principal Database Engineer",
+      "ticket": "Under 2x traffic, checkout seat holds in `voyager-booking` are suddenly serializing and timing out! CPU on Postgres isn't even maxed out, which is weird. Use DBM, APM, and Continuous Profiler to uncover why holds are waiting and why connections are starving.",
+      "expectedSignalWindow": "API load doubles; hold latency and DBM blocking sessions appear within 1–2 minutes.",
+      "loadMultiplier": 2,
+      "flags": {
+        "hold_lock_contention": true,
+        "db_lock_storm": true,
+        "db_pool_starvation": true
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Check slow hold traces in APM",
+          "body": "Filter APM Traces to `service:voyager-booking resource_name:*hold*`. Notice requests wait for seconds even though the SQL itself is simple."
+        },
+        {
+          "level": 2,
+          "title": "Check Postgres Locks & Waiting Queries in DBM",
+          "body": "Open **Database Monitoring** (or `Voyager — Data Layer`) and look at **Blocking Sessions / Wait Events**. Look for `Lock` wait events and a background session holding row/advisory locks on `inventory_holds`."
+        },
+        {
+          "level": 3,
+          "title": "Check Connection Pool usage",
+          "body": "Three things compound together: widened advisory-lock critical section (`hold_lock_contention`), a 5-second background lock storm on `inventory_holds` (`db_lock_storm`), and SQLAlchemy's connection pool shrunk to just 2 connections (`db_pool_starvation`)."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Why are seat holds timing out even though Postgres CPU is low?",
+          "options": [
+            { "id": "a", "label": "Lock contention (advisory locks + `inventory_holds` row-lock storm) combined with SQLAlchemy connection pool starvation (pool shrunk to 2)" },
+            { "id": "b", "label": "A missing index causing full table scans on `bookings`" },
+            { "id": "c", "label": "A Go regex loop in `voyager-pricing`" },
+            { "id": "d", "label": "Browser JavaScript Long Tasks" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Wait events (locks + connection pool exhaustion) stall threads without burning CPU, which DBM Wait Events and Blocking Sessions expose immediately."
+        },
+        {
+          "id": "q2",
+          "prompt": "In Datadog DBM, which signal directly identifies which Postgres PID/application is holding a lock that other queries are waiting on?",
+          "options": [
+            { "id": "a", "label": "Active Sessions / Blocking Queries (wait_event_type = Lock)" },
+            { "id": "b", "label": "RUM Session Replay" },
+            { "id": "c", "label": "DNS Resolution Time" },
+            { "id": "d", "label": "Log Ingestion Volume" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "DBM's Active Sessions and Blocking Queries views sample `pg_stat_activity` and `pg_locks` to show the exact blocker session and blocked waiters."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Continuous Profiler): Which profile type helps you diagnose threads waiting on locks or DB connection pools (where CPU is low)?",
+          "options": [
+            { "id": "a", "label": "Wall Time / Lock / Wait profiles (not just CPU Time)" },
+            { "id": "b", "label": "Only Heap Allocation profiles" },
+            { "id": "c", "label": "Only Disk I/O profiles" },
+            { "id": "d", "label": "Only Network Packet Capture" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "CPU profiles only sample on-CPU execution; Wall Time and Lock/Wait profiles reveal threads blocked on I/O, mutexes, or connection pools."
+        }
+      ],
+      "solution": {
+        "summary": "Seat holds serialized behind `hold_lock_contention` (widened advisory lock) and `db_lock_storm` (background row locks on `inventory_holds`), exhausting the shrunk 2-connection SQLAlchemy pool (`db_pool_starvation`).",
+        "remediation": "Eliminate the long-running lock-holding background task, keep advisory lock critical sections minimal, and restore connection pool sizing with bounded wait timeouts.",
+        "walkthrough": [
+          {
+            "place": "APM Traces",
+            "look": "Slow hold requests in `voyager-booking`",
+            "kind": "traces",
+            "query": "service:voyager-booking resource_name:*hold*"
+          },
+          {
+            "place": "Database Monitoring",
+            "look": "Blocking sessions and `Lock` wait events on `inventory_holds`",
+            "kind": "dbm"
+          },
+          {
+            "place": "Voyager — Data Layer",
+            "look": "Locks, waiting queries, and connection pool usage",
+            "kind": "dashboards",
+            "query": "Voyager"
+          }
+        ],
+        "certObjectives": [
+          "DBM Active Sessions, Wait Events, and Blocking Queries",
+          "Wall-time vs. CPU profiling for lock/pool contention",
+          "Diagnosing low-CPU high-latency incidents"
+        ]
+      }
+    },
+    {
+      "id": "CASE-303",
+      "difficulty": "hard",
+      "priority": "P2",
+      "certification": "Data Streams & LLM Observability",
+      "products": ["Data Streams Monitoring", "Log Management", "APM", "Monitors"],
+      "title": "Notifications are running, yet lag is climbing AND the DLQ is filling up",
+      "reporter": "Samira Haddad — Messaging Infrastructure Lead",
+      "ticket": "We checked the notification worker and it IS running (not paused!), yet Kafka consumer lag is steadily growing AND our dead-letter queue (DLQ) is filling up with failed messages. Untangle the exact combination of issues hitting the notification pipeline.",
+      "expectedSignalWindow": "Lag and DLQ error/warn logs appear within 1–2 minutes as bookings confirm.",
+      "flags": {
+        "kafka_slow_consumer_ms": 2000,
+        "kafka_poison_rate": 0.08,
+        "email_failure_rate": 0.15
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Check both Data Streams Monitoring and Log Explorer",
+          "body": "Open **Data Streams Monitoring** to see consumer throughput/lag, and open **Log Explorer** for `service:voyager-notifications status:(error OR warn)`."
+        },
+        {
+          "level": 2,
+          "title": "Separate the two causes of DLQ messages",
+          "body": "In Log Explorer, inspect the distinct error kinds on `voyager-notifications`: some messages are malformed poison pills, while others fail calling `mock-email` with HTTP 422."
+        },
+        {
+          "level": 3,
+          "title": "Check per-message processing latency in APM",
+          "body": "In APM Traces for `service:voyager-notifications`, each Kafka consume span takes ~2000ms (`kafka_slow_consumer_ms`), causing consumption rate to fall behind production rate."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What three faults are simultaneously affecting the notification pipeline?",
+          "options": [
+            { "id": "a", "label": "Slow per-message consumer processing (2s), malformed poison-pill messages (8%), and `mock-email` 422 rejections (15%)" },
+            { "id": "b", "label": "Consumer group is completely paused with zero messages processed" },
+            { "id": "c", "label": "Postgres index missing + Redis disabled + Frontend JS errors" },
+            { "id": "d", "label": "LLM hallucination + pricing regex loop" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Unlike a paused consumer, messages are actively consumed — just slowly (2s each), while 8% poison pills and 15% email 422s route to the DLQ."
+        },
+        {
+          "id": "q2",
+          "prompt": "How do you distinguish a slow consumer from a paused consumer in Data Streams Monitoring?",
+          "options": [
+            { "id": "a", "label": "A slow consumer still shows non-zero consume throughput while lag grows; a paused consumer drops to 0 msg/sec consumed" },
+            { "id": "b", "label": "You cannot tell the difference in Datadog" },
+            { "id": "c", "label": "A paused consumer always returns HTTP 422" },
+            { "id": "d", "label": "A slow consumer only appears in RUM" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "DSM plots both produce/consume throughput and consumer lag, making it immediately obvious whether consumers are stalled (0/s) vs. under-provisioned/slow."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Log Management): Which Log Explorer view automatically clusters thousands of error logs into recurring message templates (making poison pills vs. 422s pop out instantly)?",
+          "options": [
+            { "id": "a", "label": "Log Patterns" },
+            { "id": "b", "label": "Host Map" },
+            { "id": "c", "label": "Synthetics Private Locations" },
+            { "id": "d", "label": "SLO Burn Rate" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Log Patterns automatically groups similar log messages into clusters so you can spot distinct failure modes without reading logs one by one."
+        }
+      ],
+      "solution": {
+        "summary": "Three concurrent faults hit notifications: `kafka_slow_consumer_ms=2000` reduced throughput below arrival rate, `kafka_poison_rate=0.08` injected malformed events, and `email_failure_rate=0.15` caused `mock-email` 422 failures routed to the DLQ.",
+        "remediation": "Fix the slow processing path / scale consumer concurrency, validate schemas at the producer to stop poison pills, and replay retriable DLQ messages once `mock-email` recovers.",
+        "walkthrough": [
+          {
+            "place": "Data Streams Monitoring",
+            "look": "Non-zero throughput with growing lag on `voyager-notifications-v1`",
+            "kind": "dsm"
+          },
+          {
+            "place": "Log Explorer",
+            "look": "Switch to Patterns view on `service:voyager-notifications status:(error OR warn)` to separate poison pills from 422s",
+            "kind": "logs",
+            "query": "service:voyager-notifications status:(error OR warn)"
+          },
+          {
+            "place": "APM Traces",
+            "look": "2s+ Kafka consume spans in `voyager-notifications`",
+            "kind": "traces",
+            "query": "service:voyager-notifications"
+          }
+        ],
+        "certObjectives": [
+          "Data Streams Monitoring throughput vs. lag analysis",
+          "Log Explorer Patterns view for triaging multiple error modes",
+          "DLQ observability and end-to-end async trace correlation"
+        ]
+      }
+    },
+    {
+      "id": "CASE-304",
+      "difficulty": "hard",
+      "priority": "P1",
+      "certification": "Datadog Fundamentals",
+      "products": ["Infrastructure", "Continuous Profiler", "Live Processes", "Dashboards"],
+      "title": "Container memory RSS climbing steadily on one Python service",
+      "reporter": "Kenji Takahashi — Platform SRE",
+      "ticket": "Our infrastructure dashboard shows one container's resident memory (RSS) climbing with a sawtooth/ramp pattern and heading toward its container memory limit (OOMKill). Latency and error rates still look fine right now! Identify which service is leaking memory, what triggers each allocation, and why just flipping a config flag won't recover an already-OOMed container.",
+      "expectedSignalWindow": "Memory RSS climbs steadily over 3–10 minutes as bookings confirm. Note: full recovery after stopping may require restarting `booking-service`.",
+      "requiresRestartToRecover": true,
+      "flags": {
+        "booking_memory_leak": true
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Check Container Memory RSS",
+          "body": "Open `Voyager — Service Overview` (Container memory RSS by container) or **Infrastructure -> Containers** and sort by memory usage / trend."
+        },
+        {
+          "level": 2,
+          "title": "Identify the leaking service",
+          "body": "`voyager-booking` (booking-service) container RSS climbs steadily with every confirmed booking while all other services remain flat."
+        },
+        {
+          "level": 3,
+          "title": "Use Continuous Profiler (Memory / Live Heap)",
+          "body": "Open **Continuous Profiler** for `service:voyager-booking` and inspect the Memory / Allocated / Live Objects profile — a module-level dictionary retains confirmed itineraries and never evicts them."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Which service has the memory leak, and what is retaining memory?",
+          "options": [
+            { "id": "a", "label": "`voyager-booking` — retaining confirmed itinerary objects in an unbounded module-level cache/dict" },
+            { "id": "b", "label": "`voyager-search` — Go goroutine leak on Redis" },
+            { "id": "c", "label": "`voyager-gateway` — Node.js TLS certificate cache" },
+            { "id": "d", "label": "`voyager-pricing` — regex compilation leak" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "`booking_memory_leak` retains confirmed itineraries in a module-level dict inside `voyager-booking`, causing RSS to grow monotonically until OOMKill."
+        },
+        {
+          "id": "q2",
+          "prompt": "Which Datadog views let you catch a memory leak BEFORE the container OOMKills?",
+          "options": [
+            { "id": "a", "label": "Container Monitoring (`container.memory.rss` / `docker.mem.rss`) + Forecast Monitor + Continuous Profiler Memory Profile" },
+            { "id": "b", "label": "Synthetic Browser Tests" },
+            { "id": "c", "label": "RUM Core Web Vitals" },
+            { "id": "d", "label": "DBM Explain Plans" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Forecast monitors predict when a trending metric like container RSS will cross its memory limit, and Continuous Profiler pinpoints the leaking allocation site."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Monitors): Which monitor type is specifically designed to alert BEFORE a steadily growing resource (like disk or memory RSS) hits 100% capacity?",
+          "options": [
+            { "id": "a", "label": "Forecast Monitor" },
+            { "id": "b", "label": "Outlier Monitor" },
+            { "id": "c", "label": "Event Monitor" },
+            { "id": "d", "label": "Audit Trail Monitor" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Forecast Monitors project linear/seasonal metric trends into the future and alert before a threshold (like container memory limit) is breached."
+        }
+      ],
+      "solution": {
+        "summary": "`booking_memory_leak` caused `voyager-booking` to retain every confirmed itinerary in an unbounded module-level dict, driving RSS upward toward OOMKill while request latency stayed normal.",
+        "remediation": "Bound or remove the in-memory cache (use LRU or Redis with TTL), deploy the fix, and restart `booking-service` (`docker compose restart booking-service`) if memory remains elevated.",
+        "walkthrough": [
+          {
+            "place": "Voyager — Service Overview",
+            "look": "Container memory RSS by container — `booking-service` climbing steadily",
+            "kind": "dashboards",
+            "query": "Voyager"
+          },
+          {
+            "place": "Infrastructure — Containers",
+            "look": "Live container memory % and RSS for `booking-service`",
+            "kind": "infra"
+          },
+          {
+            "place": "Continuous Profiler",
+            "look": "Memory profile for `service:voyager-booking`",
+            "kind": "profiler",
+            "query": "service:voyager-booking"
+          }
+        ],
+        "certObjectives": [
+          "Container & Live Process Monitoring (`rss`, memory limits, OOMKill)",
+          "Forecast Monitors for capacity & leak prediction",
+          "Continuous Profiler memory allocation analysis"
+        ]
+      }
+    },
+    {
+      "id": "CASE-305",
+      "difficulty": "hard",
+      "priority": "P1",
+      "certification": "Data Streams & LLM Observability",
+      "products": ["LLM Observability", "APM", "Dashboards"],
+      "title": "AI Support returns HTTP 200 OK, yet gives fake PNRs and doubled our token bill",
+      "reporter": "Devon Park — AI Experience Lead",
+      "ticket": "This is a nightmare: traditional APM error monitors are 100% GREEN because every `/support/conversations` request returns HTTP 200 OK! Yet customers say the AI assistant is making up fake flight itineraries and PNRs, response latency jumped, and our LLM token spend just exploded. Use LLM Observability to prove what broke.",
+      "expectedSignalWindow": "Visible within 2–3 minutes as support journeys run (or send a message in the storefront AI chat).",
+      "flags": {
+        "llm_degrade_tools": true,
+        "llm_hallucinate": true,
+        "llm_token_bloat": true,
+        "llm_latency_ms": 3000
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Why APM error rate missed it",
+          "body": "HTTP 200 OK doesn't mean the LLM gave a truthful answer. Open **LLM Observability** or the **Voyager — AI Support** dashboard."
+        },
+        {
+          "level": 2,
+          "title": "Check Tool-Call Success Rate and Tokens/Min",
+          "body": "On `Voyager — AI Support`, notice **Tool-call success rate** plunged (the model stopped calling the booking lookup tool) while **Tokens per minute** and **Request latency** surged."
+        },
+        {
+          "level": 3,
+          "title": "Inspect an LLM Trace payload",
+          "body": "In LLM Observability, open a trace for `voyager-ai-support`: there is no `voyager-booking` tool span — the model answered in verbose prose (token bloat) and fabricated a plausible-but-fake PNR (hallucination)."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "Why did traditional APM error-rate monitors fail to catch this incident?",
+          "options": [
+            { "id": "a", "label": "All HTTP requests still returned 200 OK; the failures are semantic/behavioral (dropped tool calls, hallucinated PNRs, token bloat)" },
+            { "id": "b", "label": "APM does not support Python services" },
+            { "id": "c", "label": "The Datadog Agent was turned off" },
+            { "id": "d", "label": "Postgres was down" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "LLM quality regressions (hallucination, skipped tool calls, token bloat) return HTTP 200 OK, requiring LLM Observability evaluations and token/tool metrics."
+        },
+        {
+          "id": "q2",
+          "prompt": "What three LLM degradations are visible in LLM Observability & the AI Support dashboard?",
+          "options": [
+            { "id": "a", "label": "Tool-call degradation (prose instead of booking tool), hallucinated PNRs, and verbose token bloat (+3s latency)" },
+            { "id": "b", "label": "100% HTTP 500s from `voyager-booking`" },
+            { "id": "c", "label": "Kafka consumer lag on loyalty points" },
+            { "id": "d", "label": "Frontend CLS layout shifts" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "The trace shows missing booking tool calls, bloated completion token counts, 3s+ latency, and fabricated PNRs."
+        },
+        {
+          "id": "q3",
+          "prompt": "What should you monitor in Datadog LLM Observability to catch this automatically next time?",
+          "options": [
+            { "id": "a", "label": "Tool-call success rate, output token volume/cost anomalies, and automated Hallucination / Groundedness evaluations" },
+            { "id": "b", "label": "Only container CPU percentage" },
+            { "id": "c", "label": "Only HTTP 5xx error counts" },
+            { "id": "d", "label": "Only DNS latency" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Monitoring tool-invocation rates, token usage anomalies, and LLM quality evaluations catches silent semantic failures."
+        }
+      ],
+      "solution": {
+        "summary": "A silent semantic LLM outage: `llm_degrade_tools` stopped tool invocations, `llm_hallucinate` fabricated PNRs, `llm_token_bloat` spiked token usage/cost, and `llm_latency_ms=3000` slowed replies — all while returning HTTP 200 OK.",
+        "remediation": "Enforce structured tool-calling schemas with validation, alert on tool-call dropoff and token/cost anomalies, and enable LLM Observability hallucination evaluations.",
+        "walkthrough": [
+          {
+            "place": "LLM Observability",
+            "look": "Missing tool spans, bloated output tokens, and fabricated PNR responses",
+            "kind": "llm"
+          },
+          {
+            "place": "Voyager — AI Support",
+            "look": "Tool-call success rate drop, Tokens per minute spike, and latency increase",
+            "kind": "dashboards",
+            "query": "Voyager"
+          },
+          {
+            "place": "APM Traces",
+            "look": "Slow `voyager-ai-support` traces with no `voyager-booking` child span",
+            "kind": "traces",
+            "query": "service:voyager-ai-support"
+          }
+        ],
+        "certObjectives": [
+          "LLM Observability traces, token/cost tracking, and tool-call visibility",
+          "Detecting semantic failures that return HTTP 200 OK",
+          "Automated quality & hallucination evaluations"
+        ]
+      }
+    },
+    {
+      "id": "CASE-306",
+      "difficulty": "hard",
+      "priority": "P1",
+      "certification": "APM & Distributed Tracing",
+      "products": ["APM", "Log Management", "Data Streams Monitoring", "Service Map"],
+      "title": "Dual incident: Sluggish cache lookups AND missing loyalty points",
+      "reporter": "Maya Lin — On-Call SRE, Voyager Travel",
+      "ticket": "Two seemingly unrelated complaints arrived together: (1) searches and account views feel uniformly sluggish by ~400ms+, and (2) customers report their loyalty balances aren't updating and the loyalty page errors frequently. Don't assume a single root cause — isolate ALL active faults across cache, sync API, and async Kafka.",
+      "expectedSignalWindow": "Redis latency and loyalty 500s appear within 1–2 minutes; loyalty Kafka lag grows with each confirmed booking.",
+      "flags": {
+        "redis_latency_ms": 400,
+        "service_error_rate": {
+          "voyager-loyalty": 0.4
+        },
+        "kafka_consumer_pause": "voyager-loyalty-v1"
+      },
+      "hints": [
+        {
+          "level": 1,
+          "title": "Triage the two symptoms separately",
+          "body": "Symptom 1 (uniform +400ms sluggishness): check Redis child spans in APM traces for `voyager-search` or `voyager-gateway`. Symptom 2 (loyalty errors & missing points): check `voyager-loyalty` in APM and DSM."
+        },
+        {
+          "level": 2,
+          "title": "Inspect Redis span durations",
+          "body": "In APM traces, every Redis `GET`/`SET` span takes ~400ms instead of <2ms (`redis_latency_ms`)."
+        },
+        {
+          "level": 3,
+          "title": "Check both sync AND async paths for voyager-loyalty",
+          "body": "`voyager-loyalty` has BOTH a 40% HTTP 500 error rate on sync requests AND its Kafka consumer group `voyager-loyalty-v1` is paused, halting async point accruals."
+        }
+      ],
+      "diagnosisQuestions": [
+        {
+          "id": "q1",
+          "prompt": "What are the three distinct faults active in this dual incident?",
+          "options": [
+            { "id": "a", "label": "400ms Redis operation latency + 40% HTTP 500s on `voyager-loyalty` + paused Kafka consumer `voyager-loyalty-v1`" },
+            { "id": "b", "label": "Postgres lock storm + frontend CLS + LLM token bloat" },
+            { "id": "c", "label": "GDS provider `TRVP` down + payment declines" },
+            { "id": "d", "label": "Booking memory leak + pricing regex hot path" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "This multi-layer incident combines cache latency (`redis_latency_ms=400`), sync errors (`voyager-loyalty` at 40%), and an async consumer pause (`voyager-loyalty-v1`)."
+        },
+        {
+          "id": "q2",
+          "prompt": "Why does APM make a 400ms Redis slowdown immediately obvious compared to host-level CPU metrics?",
+          "options": [
+            { "id": "a", "label": "APM instruments every Redis client command as a child span, showing exact per-command latency across all calling services" },
+            { "id": "b", "label": "Redis never uses memory" },
+            { "id": "c", "label": "APM automatically restarts Redis" },
+            { "id": "d", "label": "Host CPU metrics cannot be graphed in Datadog" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Trace flame graphs show Redis spans expanding from ~1ms to ~400ms across every service that touches the cache."
+        },
+        {
+          "id": "q3",
+          "prompt": "Cert Concept (Platform Synthesis): When triaging a multi-symptom incident in Datadog, what is the most effective correlation dimension shared across Metrics, Traces, Logs, and DSM?",
+          "options": [
+            { "id": "a", "label": "Unified Service Tagging (`env`, `service`, `version`)" },
+            { "id": "b", "label": "Random UUIDs in log messages" },
+            { "id": "c", "label": "Browser window width" },
+            { "id": "d", "label": "Git commit author email" }
+          ],
+          "correctOptionId": "a",
+          "explanation": "Unified Service Tagging (`env`, `service`, `version`) ties together APM, Logs, Infrastructure, Profiling, DSM, and Dashboards for seamless cross-pillar pivoting."
+        }
+      ],
+      "solution": {
+        "summary": "Three faults ran concurrently: `redis_latency_ms=400` slowed every cache lookup, `service_error_rate` caused 40% 500s on `voyager-loyalty`, and `kafka_consumer_pause=voyager-loyalty-v1` halted async loyalty accruals.",
+        "remediation": "Investigate Redis network/eviction/slowlog latency, roll back or fix `voyager-loyalty` API errors, and resume `voyager-loyalty-v1` to drain accrued points.",
+        "walkthrough": [
+          {
+            "place": "APM Traces (Search / Redis)",
+            "look": "Redis child spans taking ~400ms inside `voyager-search` traces",
+            "kind": "traces",
+            "query": "service:voyager-search"
+          },
+          {
+            "place": "APM Traces (Loyalty)",
+            "look": "40% error traces on `voyager-loyalty`",
+            "kind": "traces",
+            "query": "service:voyager-loyalty status:error"
+          },
+          {
+            "place": "Data Streams Monitoring",
+            "look": "Paused consumer lag climbing on `voyager-loyalty-v1`",
+            "kind": "dsm"
+          }
+        ],
+        "certObjectives": [
+          "Cross-pillar troubleshooting (APM + Logs + DSM + Cache spans)",
+          "Unified Service Tagging (`env`, `service`, `version`)",
+          "Isolating multiple concurrent root causes without tunnel vision"
+        ]
+      }
+    }
+  ]
+}

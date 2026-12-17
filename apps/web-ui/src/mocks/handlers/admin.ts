@@ -1,6 +1,7 @@
-import type { ChaosUpdate, LoadgenRequest } from '@voyager/shared-schemas';
+import type { ChaosUpdate, LoadgenRequest, RandomLabRequest } from '@voyager/shared-schemas';
 import { HttpResponse, http } from 'msw';
 import { SCENARIO_SEEDS, activeFlagNames, buildFlags, defaultValues } from '../fixtures/chaos';
+import { LAB_SEEDS } from '../fixtures/labs';
 import { buildStatus, nextId, resetChaos, setChaos, state } from '../fixtures/state';
 import { delay, requestId, unauthorisedWithoutAdmin } from './shared';
 
@@ -50,7 +51,82 @@ export const adminHandlers = [
     if (denied) return denied;
     await delay(260);
     resetChaos();
+    state.activeLabId = null;
+    state.activeLabStartedAt = null;
     return HttpResponse.json(catalog());
+  }),
+
+  http.get(`${API}/admin/labs`, async ({ request }) => {
+    const denied = unauthorisedWithoutAdmin(request);
+    if (denied) return denied;
+    await delay(100);
+    return HttpResponse.json({
+      labs: LAB_SEEDS.map((item) => ({ ...item, active: item.id === state.activeLabId })),
+      activeLabId: state.activeLabId,
+      activeLabStartedAt: state.activeLabStartedAt,
+    });
+  }),
+
+  http.post(`${API}/admin/labs/:id/start`, async ({ params, request }) => {
+    const denied = unauthorisedWithoutAdmin(request);
+    if (denied) return denied;
+    await delay(200);
+    const chosen = LAB_SEEDS.find((item) => item.id === String(params.id));
+    if (!chosen) return HttpResponse.json({ error: 'Unknown lab case' }, { status: 404 });
+    resetChaos();
+    setChaos(chosen.flags);
+    state.activeScenarioId = null;
+    state.activeLabId = chosen.id;
+    state.activeLabStartedAt = Date.now();
+    return HttpResponse.json({
+      status: 'started',
+      labId: chosen.id,
+      lab: chosen,
+      activeLabId: state.activeLabId,
+      activeLabStartedAt: state.activeLabStartedAt,
+    });
+  }),
+
+  http.post(`${API}/admin/labs/random`, async ({ request }) => {
+    const denied = unauthorisedWithoutAdmin(request);
+    if (denied) return denied;
+    await delay(200);
+    const body = ((await request.json().catch(() => ({}))) ?? {}) as RandomLabRequest;
+    const exclude = new Set((body.excludeIds ?? []).map((id) => id.toUpperCase()));
+    let pool = LAB_SEEDS.filter((item) => {
+      if (body.difficulty && item.difficulty !== body.difficulty) return false;
+      if (body.certification && item.certification !== body.certification) return false;
+      return true;
+    });
+    if (pool.length === 0) {
+      return HttpResponse.json({ error: 'No matching lab cases' }, { status: 400 });
+    }
+    const unsolved = pool.filter((item) => !exclude.has(item.id.toUpperCase()));
+    if (unsolved.length > 0) pool = unsolved;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    resetChaos();
+    setChaos(chosen.flags);
+    state.activeScenarioId = null;
+    state.activeLabId = chosen.id;
+    state.activeLabStartedAt = Date.now();
+    return HttpResponse.json({
+      status: 'started',
+      labId: chosen.id,
+      lab: chosen,
+      activeLabId: state.activeLabId,
+      activeLabStartedAt: state.activeLabStartedAt,
+    });
+  }),
+
+  http.post(`${API}/admin/labs/stop`, async ({ request }) => {
+    const denied = unauthorisedWithoutAdmin(request);
+    if (denied) return denied;
+    await delay(200);
+    resetChaos();
+    state.activeScenarioId = null;
+    state.activeLabId = null;
+    state.activeLabStartedAt = null;
+    return HttpResponse.json({ status: 'stopped', activeLabId: null, activeLabStartedAt: null });
   }),
 
   http.get(`${API}/admin/scenarios`, async ({ request }) => {

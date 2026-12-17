@@ -14,17 +14,21 @@ import { callService, gather, type Upstream } from '../http';
 import { config } from '../config';
 import {
   FLAGS,
+  LABS,
   SCENARIOS,
   flag,
+  labCase,
   scenario,
   validate,
+  type LabCaseDefinition,
   type LoadgenSettings,
-  type ScenarioDefinition,
 } from '../admin/catalogue';
 import { reportedVersion, type Deps } from '../deps';
 import { log } from '../logger';
 
 const ACTIVE_SCENARIO_KEY = 'voyager:chaos:active_scenario';
+const ACTIVE_LAB_KEY = 'voyager:chaos:active_lab';
+const ACTIVE_LAB_STARTED_KEY = 'voyager:chaos:active_lab_started_at';
 const LOADGEN_KEY = 'voyager:loadgen';
 /** The load settings from before a `loadMultiplier` scenario, put back on revert or reset. */
 const LOADGEN_BEFORE_KEY = 'voyager:loadgen:before_scenario';
@@ -78,7 +82,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
     return true;
   };
 
-  const multiplyLoad = async (definition: ScenarioDefinition): Promise<void> => {
+  const multiplyLoad = async (definition: { loadMultiplier?: number }): Promise<void> => {
     if (!definition.loadMultiplier) return;
     const current = await readLoadgen();
     await deps.redis.set(LOADGEN_BEFORE_KEY, JSON.stringify(current));
@@ -90,6 +94,42 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
       LOADGEN_KEY,
       JSON.stringify({ ...current, api: { ...current.api, enabled: true, intensity } }),
     );
+  };
+
+  const clearActiveLab = async (): Promise<void> => {
+    await deps.redis.del(ACTIVE_LAB_KEY, ACTIVE_LAB_STARTED_KEY);
+  };
+
+  const startLabCase = async (definition: LabCaseDefinition) => {
+    await deps.chaos.reset();
+    await restoreLoad();
+    await deps.redis.del(ACTIVE_SCENARIO_KEY);
+    deps.versionOverride = null;
+
+    await deps.chaos.apply(definition.flags);
+    await multiplyLoad(definition);
+
+    const startedAt = Date.now();
+    await deps.redis.set(ACTIVE_LAB_KEY, definition.id);
+    await deps.redis.set(ACTIVE_LAB_STARTED_KEY, String(startedAt));
+
+    if (definition.flags.version_override) {
+      deps.versionOverride = String(definition.flags.version_override);
+    }
+
+    log.warn(
+      { chaos: { lab: definition.id, difficulty: definition.difficulty } },
+      'Support lab case started',
+    );
+
+    return {
+      status: 'started',
+      labId: definition.id,
+      lab: definition,
+      activeLabId: definition.id,
+      activeLabStartedAt: startedAt,
+      ...(await view()),
+    };
   };
 
   app.register(async (admin) => {
@@ -131,6 +171,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
       const outcome = await deps.chaos.reset();
       if (await restoreLoad()) outcome.compensated.push(LOADGEN_KEY);
       await deps.redis.del(ACTIVE_SCENARIO_KEY);
+      await clearActiveLab();
       // A version override is part of the chaos story (S6), so it clears too.
       deps.versionOverride = null;
       return { status: 'reset', ...outcome, ...(await view()) };
@@ -152,6 +193,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
       // leaves the GDS still degraded and the story becomes two stories.
       await deps.chaos.reset();
       await restoreLoad();
+      await clearActiveLab();
       deps.versionOverride = null;
 
       if (definition.baseline) {
@@ -194,6 +236,66 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
       if (active === definition.id) await deps.redis.del(ACTIVE_SCENARIO_KEY);
 
       return { status: 'reverted', scenario: definition.id, ...(await view()) };
+    });
+
+    // ------------------------------------------------------ support lab --
+
+    admin.get('/api/v1/admin/labs', async () => {
+      const [activeLabId, startedRaw] = await Promise.all([
+        deps.redis.get(ACTIVE_LAB_KEY),
+        deps.redis.get(ACTIVE_LAB_STARTED_KEY),
+      ]);
+      const activeLabStartedAt = startedRaw ? Number.parseInt(startedRaw, 10) : null;
+      return {
+        labs: LABS.map((entry) => ({ ...entry, active: entry.id === activeLabId })),
+        activeLabId: activeLabId ?? null,
+        activeLabStartedAt: Number.isFinite(activeLabStartedAt) ? activeLabStartedAt : null,
+      };
+    });
+
+    admin.post('/api/v1/admin/labs/:id/start', async (request) => {
+      const { id } = request.params as { id: string };
+      const definition = labCase(id);
+      if (!definition) throw new UnknownScenarioError(id);
+      return startLabCase(definition);
+    });
+
+    admin.post('/api/v1/admin/labs/random', async (request) => {
+      const body = (request.body ?? {}) as {
+        difficulty?: string;
+        certification?: string;
+        excludeIds?: string[];
+      };
+      const exclude = new Set((body.excludeIds ?? []).map((id) => id.toUpperCase()));
+      let pool = LABS.filter((entry) => {
+        if (body.difficulty && entry.difficulty !== body.difficulty) return false;
+        if (body.certification && entry.certification !== body.certification) return false;
+        return true;
+      });
+      if (pool.length === 0) {
+        throw new ValidationError('No support lab cases match the selected filters.');
+      }
+      const unsolvedPool = pool.filter((entry) => !exclude.has(entry.id.toUpperCase()));
+      if (unsolvedPool.length > 0) pool = unsolvedPool;
+
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      return startLabCase(chosen);
+    });
+
+    admin.post('/api/v1/admin/labs/stop', async () => {
+      const outcome = await deps.chaos.reset();
+      if (await restoreLoad()) outcome.compensated.push(LOADGEN_KEY);
+      await deps.redis.del(ACTIVE_SCENARIO_KEY);
+      await clearActiveLab();
+      deps.versionOverride = null;
+      log.info({ chaos: { cleared: outcome.cleared } }, 'Support lab case stopped');
+      return {
+        status: 'stopped',
+        activeLabId: null,
+        activeLabStartedAt: null,
+        ...outcome,
+        ...(await view()),
+      };
     });
 
     // ----------------------------------------------------------- status --
@@ -241,6 +343,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps): void {
         vitals: vitals.results,
         activeFlags: await deps.chaos.activeFlags(),
         activeScenario: await deps.redis.get(ACTIVE_SCENARIO_KEY),
+        activeLabId: await deps.redis.get(ACTIVE_LAB_KEY),
       };
     });
 
